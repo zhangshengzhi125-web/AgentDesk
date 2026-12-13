@@ -1,0 +1,26 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "agentdesk",
+  "version": "4.4.0",
+  "description": "独立打开多个 DSH 工作窗口，按项目选择路由和模型，与 Codex、Grok 讨论。",
+  "extensions": {
+    "com.openai": {
+      "requires_local_executor": true,
+      "interface": {
+        "displayName": "AgentDesk · 多方协作台",
+        "shortDescription": "按窗口讨论、授权派单并核对执行回报",
+        "longDescription": "按项目和模型固定 DSH 工作窗口，分别管理读写权限。讨论开始前先约定轮数，达到上限即停止。",
+        "developerName": "zhangshengzhi125-web",
+        "category": "Productivity",
+        "brandColor": "#3658CD",
+        "composerIcon": "./assets/bridge.png",
+        "logo": "./assets/bridge.png",
+        "defaultPrompt": [
+          "列出已打开的 DSH 窗口供我选择。",
+          "提议多方讨论，分两轮讨论如何安排项目里程碑。",
+          "继续刚才的 DSH 对话，追问一个具体例子。"
+        ]
+      }
+    }
+  }
+}

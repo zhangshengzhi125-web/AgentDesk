@@ -1,0 +1,155 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="AgentDesk · 多方协作台" Width="962" Height="690" MinWidth="795" MinHeight="570"
+        WindowStartupLocation="CenterScreen" Background="#FFFFFF" FontFamily="Microsoft YaHei UI,Segoe UI"
+        Foreground="#1C2642" FontSize="14" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Muted" Color="#687692"/>
+    <SolidColorBrush x:Key="Blue" Color="#3B54CE"/>
+    <Style TargetType="Button">
+      <Setter Property="Background" Value="Transparent"/>
+      <Setter Property="Foreground" Value="#465572"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Padding" Value="10,7"/>
+      <Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="BorderBrush" Value="#DCE2F0"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Shape" CornerRadius="9" Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+              <Border x:Name="Wash" CornerRadius="9" Padding="{TemplateBinding Padding}">
+                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                    VerticalAlignment="{TemplateBinding VerticalContentAlignment}" RecognizesAccessKey="True"/>
+              </Border>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Wash" Property="Background" Value="#103452CE"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Wash" Property="Background" Value="#243041A3"/></Trigger>
+              <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Wash" Property="Background" Value="#153452CE"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Shape" Property="Opacity" Value=".54"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="SoftAction" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+      <Setter Property="Padding" Value="13,9"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="Background" Value="White"/>
+    </Style>
+  </Window.Resources>
+  <Grid Background="#FFFFFF">
+    <Grid.ColumnDefinitions><ColumnDefinition Width="222"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+    <Border Background="#F4F6FC" BorderBrush="#E7EAF4" BorderThickness="0,0,1,0" Padding="15,0">
+      <Grid>
+        <Grid.RowDefinitions>
+          <RowDefinition Height="82"/><RowDefinition Height="44"/><RowDefinition Height="54"/>
+          <RowDefinition/><RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <StackPanel Orientation="Horizontal" Margin="6,0,0,0" VerticalAlignment="Center">
+          <Image Name="Logo" Width="35" Height="35" RenderOptions.BitmapScalingMode="HighQuality"/>
+          <TextBlock Text="AgentDesk" FontSize="18" FontWeight="Bold" Margin="11,0,0,0" VerticalAlignment="Center"/>
+        </StackPanel>
+        <Button Name="NewChat" Grid.Row="1" Background="{StaticResource Blue}" Foreground="White" FontSize="14" FontWeight="SemiBold" ToolTip="Ctrl + N">
+          <StackPanel Orientation="Horizontal">
+            <Path Data="M 7,0 V 14 M 0,7 H 14" Stroke="White" StrokeThickness="1.7" StrokeEndLineCap="Round" StrokeStartLineCap="Round" VerticalAlignment="Center"/>
+            <TextBlock Text="新建对话" Margin="9,0,0,0"/>
+          </StackPanel>
+        </Button>
+        <TextBlock Grid.Row="2" Text="最近对话" FontSize="12" Foreground="{StaticResource Muted}" VerticalAlignment="Bottom" Margin="8,0,0,10"/>
+        <Grid Grid.Row="3">
+          <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+            <StackPanel Name="SessionList" Margin="0,0,0,4"/>
+          </ScrollViewer>
+          <TextBlock Name="NoRecent" Text="还没有对话" TextWrapping="Wrap" FontSize="13" Foreground="#818DA7" Margin="9,8,8,0"/>
+        </Grid>
+        <Border Grid.Row="4" BorderBrush="#DFE4F0" BorderThickness="0,1,0,0" Padding="0,10,0,13">
+          <Button Name="Check" Padding="7,7" HorizontalContentAlignment="Stretch" ToolTip="重新检测本机 DSH 和默认模型，不发送消息">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="20"/></Grid.ColumnDefinitions>
+              <StackPanel>
+                <StackPanel Orientation="Horizontal"><Ellipse Name="Dot" Fill="#24A778" Width="8" Height="8" Margin="0,1,7,0"/><TextBlock Text="DeepSeek Harness" FontWeight="SemiBold" Foreground="#233356"/></StackPanel>
+                <TextBlock Name="InstallInfo" Text="正在检测…" Margin="15,4,0,0" FontSize="11.5" Foreground="{StaticResource Muted}"/>
+              </StackPanel>
+              <Path Grid.Column="1" Stroke="#72809D" StrokeThickness="1.4" Data="M15,6 A7,7 0 1 0 15,10 M15,1 V6 H10" VerticalAlignment="Center" HorizontalAlignment="Center"/>
+            </Grid>
+          </Button>
+        </Border>
+      </Grid>
+    </Border>
+    <Grid Grid.Column="1">
+      <Grid.RowDefinitions><RowDefinition Height="74"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Border Padding="26,0,22,0" BorderBrush="#E9ECF4" BorderThickness="0,0,0,1">
+        <DockPanel LastChildFill="True">
+          <StackPanel Name="ChatActions" Visibility="Collapsed" Orientation="Horizontal" DockPanel.Dock="Right" VerticalAlignment="Center">
+            <Button Name="CopyId" ToolTip="复制完整会话编号，在 Codex 中接续对话" Padding="9,7">
+              <StackPanel Orientation="Horizontal">
+                <Path Data="M 4,4 H 14 V 15 H 4 Z M 1,11 V 1 H 10" Stroke="#61708E" StrokeThickness="1.3" StrokeLineJoin="Round" VerticalAlignment="Center"/>
+                <TextBlock Name="CopyLabel" Text="复制编号" Margin="7,0,0,0"/>
+              </StackPanel>
+            </Button>
+            <Button Name="Forget" ToolTip="移除协作台的本地副本，不删除 DSH 原会话" Padding="9,8" AutomationProperties.Name="移除本地副本">
+              <Path Data="M 0,4 H 16 M 5,4 V 1 H 11 V 4 M 2,4 L 3,16 H 13 L 14,4 M 6,7 V 13 M 10,7 V 13" Stroke="#75829B" StrokeLineJoin="Round" StrokeThickness="1.3"/>
+            </Button>
+          </StackPanel>
+          <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+            <TextBlock Name="ChatTitle" Text="新对话" FontSize="16" FontWeight="SemiBold" TextTrimming="CharacterEllipsis"/>
+            <TextBlock Name="Model" Text="正在检测模型" Margin="0,4,0,0" Foreground="{StaticResource Muted}" FontSize="12" TextTrimming="CharacterEllipsis"/>
+          </StackPanel>
+        </DockPanel>
+      </Border>
+      <Grid Grid.Row="1">
+        <StackPanel Name="Welcome" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0,6,0">
+          <Viewbox Width="182" Height="89" Margin="0,0,0,14">
+            <Canvas Width="190" Height="94">
+              <Ellipse Canvas.Left="46" Canvas.Top="1" Width="98" Height="89" Fill="#F2F5FF"/>
+              <Path Data="M 0,53 C 14,38 32,65 48,47 M 133,48 C 151,63 164,27 189,41" Stroke="#ADBDF2" StrokeThickness="1.7" StrokeDashArray="2 3"/>
+              <Path Data="M 144,4 V 17 M 137.5,10.5 H 150.5 M 30,65 V 74 M 25.5,69.5 H 34.5" Stroke="#57C1B1" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+              <Path Data="M 85,38 H 130 Q 143,38 143,51 V 62 Q 143,73 133,75 L 134,87 L 116,76 H 93 Q 82,76 82,63 Z" Fill="#95E5D3" Stroke="#FFFFFF" StrokeThickness="3"/>
+              <Path Data="M 63,15 H 106 Q 120,15 120,30 V 45 Q 120,60 108,60 H 82 L 60,74 L 61,59 Q 49,57 49,45 V 31 Q 49,15 63,15 Z" Fill="#435FE0" Stroke="White" StrokeThickness="3"/>
+              <Path Data="M 69,33 H 99 M 69,43 H 89" Stroke="White" StrokeThickness="4.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+              <Ellipse Width="6" Height="6" Fill="#A4B9FF" Canvas.Left="22" Canvas.Top="26"/>
+              <Ellipse Width="6" Height="6" Fill="#87D9CA" Canvas.Left="162" Canvas.Top="58"/>
+            </Canvas>
+          </Viewbox>
+          <TextBlock Text="想和 DSH 聊点什么？" FontSize="24" FontWeight="Bold" HorizontalAlignment="Center"/>
+          <TextBlock Text="直接在这里提问，或在 Codex 里说“帮我问问 DSH”。" Margin="0,10,0,22" Foreground="{StaticResource Muted}" HorizontalAlignment="Center"/>
+          <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
+            <Button Name="Idea" Style="{StaticResource SoftAction}" Content="帮我梳理思路"/>
+            <Button Name="Review" Style="{StaticResource SoftAction}" Margin="10,0" Content="给方案挑挑错"/>
+            <Button Name="Explain" Style="{StaticResource SoftAction}" Content="用例子讲清楚"/>
+          </StackPanel>
+        </StackPanel>
+        <ScrollViewer Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed" Padding="26,0,24,0">
+          <StackPanel Name="Transcript" Margin="0,18,0,18"/>
+        </ScrollViewer>
+      </Grid>
+      <Border Name="Banner" Visibility="Collapsed" Grid.Row="2" Margin="24,5,24,8" Background="#FFF4E3" Padding="12,9" CornerRadius="8">
+        <TextBlock Name="Notice" TextWrapping="Wrap" Foreground="#894610" FontSize="13"/>
+      </Border>
+      <Grid Grid.Row="3" Margin="24,6,24,14">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <Border Name="Composer" BorderBrush="#CED6E8" BorderThickness="1.3" CornerRadius="15" Padding="14,12,11,10" Background="#FEFEFF">
+          <Grid>
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <TextBox Name="Draft" MinHeight="51" MaxHeight="135" MaxLength="32000" AcceptsReturn="True" TextWrapping="Wrap"
+                     VerticalScrollBarVisibility="Auto" BorderThickness="0" Background="Transparent" Foreground="#202B45" FontSize="15" Padding="0,1,1,4"
+                     AutomationProperties.Name="发给 DSH 的消息"/>
+            <TextBlock Name="Placeholder" Text="输入要发给 DSH 的消息…" IsHitTestVisible="False" Foreground="#8792AB" FontSize="15" Margin="2,1,0,0"/>
+            <TextBlock Grid.Row="1" Name="Hint" Text="Enter 发送    ·    Shift + Enter 换行" VerticalAlignment="Center" FontSize="12" Foreground="#7986A0"/>
+            <Button Name="Send" Grid.Row="1" HorizontalAlignment="Right" Background="{StaticResource Blue}" Foreground="White" Padding="15,8" MinWidth="86">
+              <StackPanel Orientation="Horizontal">
+                <TextBlock Name="SendText" Text="发送" FontSize="14" FontWeight="SemiBold"/>
+                <Path Name="Arrow" Data="M 7,15 V 1 M 1,7 L 7,1 L 13,7" Stroke="White" StrokeThickness="1.8" StrokeLineJoin="Round" VerticalAlignment="Center" Margin="8,0,0,0"/>
+              </StackPanel>
+            </Button>
+          </Grid>
+        </Border>
+        <TextBlock Grid.Row="1" Text="文字由 DSH 当前模型处理 · 本地副本使用 Windows 账户加密" FontSize="11.5" Margin="0,10,0,0"
+                   Foreground="#74829E" HorizontalAlignment="Center"/>
+      </Grid>
+    </Grid>
+  </Grid>
+</Window>

@@ -1,0 +1,12 @@
+{
+  "name": "agentdesk-local",
+  "interface": { "displayName": "AgentDesk" },
+  "plugins": [
+    {
+      "name": "agentdesk",
+      "source": { "source": "local", "path": "./plugins/agentdesk" },
+      "policy": { "installation": "AVAILABLE", "authentication": "ON_INSTALL" },
+      "category": "Productivity"
+    }
+  ]
+}

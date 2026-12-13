@@ -1,0 +1,13 @@
+.build/
+*.pdb
+*.zip
+dsh-plugin/local.json
+desktop/*.exe
+plugins/agentdesk/*.exe
+*.sqlite
+*.sqlite-*
+*.bak
+*.lnk
+*.log
+.env
+.env.*

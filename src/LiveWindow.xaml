@@ -1,0 +1,154 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="AgentDesk · 多方协作台" Width="1030" Height="720" MinWidth="825" MinHeight="590" Background="White"
+ FontFamily="Microsoft YaHei UI,Segoe UI" Foreground="#1C2847" FontSize="14" WindowStartupLocation="CenterScreen" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+ <Window.Resources>
+  <Style TargetType="Button">
+   <Setter Property="FontSize" Value="13"/><Setter Property="Background" Value="#FFFFFF"/><Setter Property="Foreground" Value="#435372"/>
+   <Setter Property="BorderBrush" Value="#DDE3F0"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Padding" Value="12,8"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border x:Name="frame" Background="{TemplateBinding Background}" CornerRadius="9" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}">
+     <Border x:Name="wash" CornerRadius="8" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+    </Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="wash" Property="Background" Value="#163451C2"/></Trigger>
+     <Trigger Property="IsPressed" Value="True"><Setter TargetName="wash" Property="Background" Value="#343451C2"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="frame" Property="Opacity" Value=".48"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="muted" TargetType="TextBlock"><Setter Property="Foreground" Value="#697A99"/><Setter Property="FontSize" Value="12"/></Style>
+ </Window.Resources>
+ <Grid Background="White">
+  <Grid.ColumnDefinitions><ColumnDefinition Width="295" x:Name="RailWidth"/><ColumnDefinition/></Grid.ColumnDefinitions>
+  <Border Name="Rail" Background="#F4F6FC" BorderBrush="#E6EAF4" BorderThickness="0,0,1,0" Padding="15,0">
+   <Grid>
+    <Grid.RowDefinitions>
+     <RowDefinition Height="72"/><RowDefinition Height="40"/><RowDefinition Height="62"/>
+     <RowDefinition Height="34"/><RowDefinition/><RowDefinition Height="170"/>
+    </Grid.RowDefinitions>
+    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="5,0">
+     <Image Name="Mark" Width="36" Height="36" RenderOptions.BitmapScalingMode="HighQuality"/>
+     <TextBlock Text="AgentDesk" Margin="10,0,0,0" FontWeight="Bold" FontSize="18" VerticalAlignment="Center"/>
+    </StackPanel>
+    <UniformGrid Rows="1" Columns="3" Grid.Row="1">
+      <Button Name="DshSide" Content="DSH" Padding="5,6" Margin="0,0,3,0" FontWeight="SemiBold"/>
+      <Button Name="CodexSide" Content="Codex" Padding="5,6" Margin="3,0" FontWeight="SemiBold"/>
+      <Button Name="GrokSide" Content="Grok" Padding="5,6" Margin="3,0,0,0" FontWeight="SemiBold"/>
+    </UniformGrid>
+    <Border Grid.Row="2" Margin="0,14,0,10" Background="White" BorderBrush="#DFE5F1" BorderThickness="1" CornerRadius="9">
+     <DockPanel Margin="11,0">
+      <Path Stroke="#8392AE" StrokeThickness="1.6" VerticalAlignment="Center" Margin="0,0,7,0" Data="M 11,6 A 5,5 0 1 1 1,6 A 5,5 0 1 1 11,6 M 10,10 L 15,15"/>
+      <Grid><TextBox Name="Search" Background="Transparent" BorderThickness="0" VerticalContentAlignment="Center" FontSize="13" AutomationProperties.Name="查找标题、项目、模型或编号"/>
+       <TextBlock Name="SearchHint" Text="查找标题、项目、模型或编号" VerticalAlignment="Center" Foreground="#7D8CA7" Margin="3,0,0,0" FontSize="13" IsHitTestVisible="False"/>
+      </Grid>
+     </DockPanel>
+    </Border>
+    <DockPanel Grid.Row="3" Margin="6,0,0,4">
+      <Button Name="PairGrok" Content="接入原对话" Visibility="Collapsed" DockPanel.Dock="Right" FontSize="12" Padding="8,3" Foreground="#2947BD" Background="#E2E9FF" FontWeight="SemiBold"/>
+      <Button Name="Refresh" Content="刷新" FontSize="12" BorderThickness="0" Background="Transparent" Padding="9,3" DockPanel.Dock="Right"/>
+      <TextBlock Name="Count" TextTrimming="CharacterEllipsis" Text="正在连接…" Style="{StaticResource muted}" VerticalAlignment="Center"/>
+    </DockPanel>
+    <Grid Grid.Row="4">
+     <ListBox Name="Targets" BorderThickness="0" Background="Transparent" HorizontalContentAlignment="Stretch" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+      <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem"><Setter Property="AutomationProperties.Name" Value="{Binding AccessibleName}"/><Setter Property="Cursor" Value="Hand"/><Setter Property="Template"><Setter.Value>
+       <ControlTemplate TargetType="ListBoxItem">
+        <Border x:Name="tile" Padding="11,10" CornerRadius="10" Background="Transparent" Margin="0,1">
+          <StackPanel>
+           <TextBlock Text="{Binding Title}" FontWeight="SemiBold" FontSize="13.5" TextTrimming="CharacterEllipsis" ToolTip="{Binding Title}"/>
+           <TextBlock Text="{Binding Caption}" Style="{StaticResource muted}" Margin="0,5,0,0" TextTrimming="CharacterEllipsis"/>
+           <TextBlock Text="{Binding Detail}" ToolTip="{Binding Detail}" Margin="0,4,0,0" TextTrimming="CharacterEllipsis" Foreground="#3452B6" FontSize="12">
+            <TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><DataTrigger Binding="{Binding Detail}" Value="{x:Null}"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></TextBlock.Style>
+           </TextBlock>
+          </StackPanel>
+        </Border>
+        <ControlTemplate.Triggers>
+          <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="tile" Property="Background" Value="#EBEFFA"/></Trigger>
+          <Trigger Property="IsSelected" Value="True"><Setter TargetName="tile" Property="Background" Value="#DFE7FF"/><Setter Property="Foreground" Value="#274AC9"/></Trigger>
+        </ControlTemplate.Triggers>
+       </ControlTemplate>
+      </Setter.Value></Setter></Style></ListBox.ItemContainerStyle>
+     </ListBox>
+     <TextBlock Name="LeftHint" TextWrapping="Wrap" Margin="9,8" Style="{StaticResource muted}" IsHitTestVisible="False"/>
+    </Grid>
+    <StackPanel Grid.Row="5" VerticalAlignment="Center">
+     <Button Name="NewWork" Content="＋  新建工作窗口" FontWeight="Bold" Height="44" Background="#354EBE" Foreground="White" BorderThickness="0"/>
+     <Grid Margin="0,8,0,0">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <Button Name="Meeting" Content="多方讨论" Margin="0,0,4,0" FontWeight="SemiBold" Height="40" Foreground="#324DB9"/>
+      <Button Name="Tasks" Content="任务与接单" Grid.Column="1" Margin="4,0,0,0" FontWeight="SemiBold" Height="40" Foreground="#324DB9"/>
+     </Grid>
+     <Button Name="Standalone" Margin="0,8,0,0" Content="独立对话与旧记录" Height="38" FontWeight="SemiBold" Foreground="#324DB9"/>
+    </StackPanel>
+   </Grid>
+  </Border>
+  <Grid Grid.Column="1">
+   <Grid.RowDefinitions><RowDefinition Height="81"/><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+   <Border Padding="25,0" BorderBrush="#E7EBF4" BorderThickness="0,0,0,1">
+    <DockPanel>
+     <Button Name="NewGrok" Content="＋ 新建终端对话" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0" Visibility="Collapsed" Background="#EDF1FF" Foreground="#2947BD" FontWeight="SemiBold"/>
+     <Button Name="Detach" Content="独立打开" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="8,0,0,0" Visibility="Collapsed" Background="#EDF1FF" Foreground="#2947BD" FontWeight="SemiBold"/>
+     <Button Name="Copy" Content="复制编号" DockPanel.Dock="Right" VerticalAlignment="Center" Visibility="Collapsed"/>
+     <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+      <TextBlock Name="Heading" Text="窗口同步" FontWeight="SemiBold" FontSize="17" TextTrimming="CharacterEllipsis"/>
+      <StackPanel Orientation="Horizontal" Margin="0,7,0,0">
+       <Ellipse Name="Indicator" Width="8" Height="8" Fill="#DD9A46" Margin="0,0,7,0"/>
+       <TextBlock Name="Status" Text="正在连接 DSH" Style="{StaticResource muted}"/>
+      </StackPanel>
+     </StackPanel>
+    </DockPanel>
+   </Border>
+   <DockPanel Grid.Row="1">
+    <Border Name="Info" DockPanel.Dock="Top" Margin="23,11,23,4" Background="#F1F5FF" CornerRadius="10" Padding="13,9" Visibility="Collapsed">
+     <DockPanel>
+      <Button Name="Configure" Content="模型与职责" DockPanel.Dock="Right" VerticalAlignment="Center" Margin="10,0,0,0" Padding="10,6" Foreground="#3454BD"/>
+      <StackPanel VerticalAlignment="Center">
+       <TextBlock Name="Route" TextTrimming="CharacterEllipsis" FontSize="13" FontWeight="SemiBold" Foreground="#2943A4"/>
+       <TextBlock Name="TaskLine" Style="{StaticResource muted}" TextTrimming="CharacterEllipsis" Margin="0,4,0,0"/>
+      </StackPanel>
+     </DockPanel>
+    </Border>
+    <Grid>
+    <ScrollViewer Name="Log" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Padding="24,0,18,0">
+      <StackPanel Name="Lines" Margin="0,18"/>
+    </ScrollViewer>
+    <StackPanel Name="Welcome" VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="455" Margin="16">
+     <Viewbox Width="155" Height="82">
+      <Canvas Width="150" Height="80">
+       <Rectangle Canvas.Top="2" Canvas.Left="2" Width="72" Height="56" Fill="#E4ECFF" RadiusX="10" RadiusY="10"/>
+       <Path Stroke="#849AED" Data="M14 15 H48 M14 24 H33" StrokeThickness="4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+       <Rectangle Canvas.Top="21" Canvas.Left="74" Width="72" Height="56" Fill="#CBF4EC" RadiusX="10" RadiusY="10"/>
+       <Path Stroke="#42AE9B" Data="M99 53 H133 M111 62 H133" StrokeThickness="4" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+       <Ellipse Canvas.Top="15" Canvas.Left="49" Width="51" Height="51" Fill="#405CD6" Stroke="White" StrokeThickness="3"/>
+       <Path Stroke="White" Data="M63 35 H85 L80 29 M86 46 H64 L70 52" StrokeThickness="3" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+      </Canvas>
+     </Viewbox>
+     <TextBlock Name="IntroTitle" Text="选择一个已有窗口" HorizontalAlignment="Center" Margin="0,19,0,9" FontWeight="Bold" FontSize="22"/>
+     <TextBlock Name="Intro" TextAlignment="Center" TextWrapping="Wrap" Foreground="#667894" LineHeight="24" Text="从左侧选择一个对话，接续原来的上下文。"/>
+     <Button Name="GrokJoin" HorizontalAlignment="Center" Content="复制接入指令  ▾" Padding="19,10" Margin="0,19,0,0" FontWeight="SemiBold" Foreground="White" Background="#3656C7" BorderThickness="0" Visibility="Collapsed"/>
+    </StackPanel>
+    </Grid>
+   </DockPanel>
+   <Border Name="Notice" Grid.Row="2" Margin="24,0,24,10" Visibility="Collapsed" Background="#FFF4E0" CornerRadius="8" Padding="12,8">
+    <DockPanel>
+      <Button Name="Reselect" Content="重新选中" DockPanel.Dock="Right" FontSize="12" Padding="9,4" Margin="5,0,0,0" Visibility="Collapsed"/>
+      <TextBlock Name="Alert" FontSize="13" Foreground="#884817" VerticalAlignment="Center" TextWrapping="Wrap"/>
+    </DockPanel>
+   </Border>
+   <StackPanel Grid.Row="3" Margin="24,5,24,13">
+    <Border Name="Composer" BorderBrush="#BFCCE7" BorderThickness="1.3" Background="#FDFEFF" CornerRadius="14" Padding="14,12,12,10">
+     <StackPanel>
+      <Grid>
+       <TextBox Name="Draft" MinHeight="49" MaxHeight="115" MaxLength="16000" AcceptsReturn="True" Background="Transparent" BorderThickness="0" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" FontSize="15" AutomationProperties.Name="输入要发送的消息"/>
+       <TextBlock Name="Placeholder" IsHitTestVisible="False" Text="请先选择目标窗口" FontSize="15" Foreground="#8190A9" Margin="2,0,0,0"/>
+      </Grid>
+      <DockPanel Margin="0,4,0,0">
+       <Button Name="Send" Content="发送到 DSH" DockPanel.Dock="Right" Padding="18,9" FontWeight="SemiBold" Background="#3E59CA" Foreground="White" BorderThickness="0"/>
+       <TextBlock Text="Enter 发送    ·    Shift + Enter 换行" Style="{StaticResource muted}" VerticalAlignment="Center"/>
+      </DockPanel>
+     </StackPanel>
+    </Border>
+    <TextBlock Name="Policy" Margin="0,9,0,0" Text="消息发至原对话，沿用该对话的模型和权限" Style="{StaticResource muted}" HorizontalAlignment="Center" TextWrapping="Wrap"/>
+   </StackPanel>
+  </Grid>
+ </Grid>
+</Window>

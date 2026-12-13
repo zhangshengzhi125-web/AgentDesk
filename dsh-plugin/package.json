@@ -1,0 +1,13 @@
+{
+  "name": "@local/agentdesk",
+  "description": "独立选择 DSH 会话、工作区和模型，与 Codex、Grok 按授权开展多方讨论。",
+  "version": "4.4.0",
+  "private": true,
+  "type": "module",
+  "engines": { "dsh": ">=0.3.0-rc.1 <0.4.0" },
+  "exports": { ".": "./index.js", "./client": "./client.js", "./icon": "./icon.svg", "./package.json": "./package.json" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-ui-sidebar-right", "@deepseek-ai/dsh-client-ui-session"] }
+  }
+}

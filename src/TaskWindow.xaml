@@ -1,0 +1,62 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="AgentDesk · 多方协作台 · 任务与接单" Width="680" Height="742" MinWidth="600" MinHeight="640"
+ Background="White" FontFamily="Microsoft YaHei UI,Segoe UI" Foreground="#182B50" FontSize="14"
+ WindowStartupLocation="CenterOwner" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+ <Window.Resources>
+  <Style TargetType="Button">
+   <Setter Property="FontSize" Value="13"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Background" Value="#EDF2FD"/><Setter Property="Foreground" Value="#284AB6"/>
+   <Setter Property="Padding" Value="13,8"/><Setter Property="Cursor" Value="Hand"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Border x:Name="frame" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="frame" Property="Opacity" Value=".82"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter TargetName="frame" Property="Opacity" Value=".44"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style TargetType="TextBox"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="VerticalScrollBarVisibility" Value="Auto"/><Setter Property="BorderBrush" Value="#CAD6F5"/><Setter Property="Foreground" Value="#182B50"/><Setter Property="Padding" Value="10,8"/></Style>
+  <Style x:Key="minor" TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/><Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="#5B6C8C"/></Style>
+ </Window.Resources>
+ <Border Background="White" Padding="24,18,24,14"><Grid>
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <DockPanel>
+   <Button Name="CopyDuty" DockPanel.Dock="Right" Content="复制自动接单指令" VerticalAlignment="Center" Margin="12,0,0,0"/>
+   <StackPanel>
+    <TextBlock Text="任务与接单" FontWeight="Bold" FontSize="21"/>
+    <TextBlock Name="Destination" TextTrimming="CharacterEllipsis" Margin="0,5,0,0" Foreground="#3754B6"/>
+   </StackPanel>
+  </DockPanel>
+  <Border Grid.Row="1" Background="#F2F6FD" CornerRadius="9" Padding="12,10" Margin="0,12,0,0">
+   <StackPanel><TextBlock Name="Connection" FontWeight="SemiBold" Foreground="#156552" TextWrapping="Wrap"/>
+    <TextBlock Name="Hint" Margin="0,4,0,0" Style="{StaticResource minor}"/></StackPanel>
+  </Border>
+  <StackPanel Grid.Row="2" Margin="0,14,0,0">
+   <DockPanel><TextBlock DockPanel.Dock="Right" Text="仅对当前目标生效" Style="{StaticResource minor}" VerticalAlignment="Center"/>
+    <TextBlock Text="授权其他窗口派单" FontSize="15" FontWeight="Bold"/></DockPanel>
+   <DockPanel Margin="0,7,0,0">
+    <Button DockPanel.Dock="Right" Name="Delegate" Content="授权派单" Margin="8,0,0,0"/>
+    <Button DockPanel.Dock="Right" Name="Reload" Content="刷新" Margin="8,0,0,0"/>
+    <Grid><ComboBox Name="Sources" DisplayMemberPath="Title" VerticalContentAlignment="Center" Padding="7,5" AutomationProperties.Name="选择授权的派单窗口"/>
+    <TextBlock Name="Principal" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Visibility="Collapsed"/></Grid>
+   </DockPanel>
+   <TextBlock Text="被授权的窗口可派发任务并查看自己派单的回报。可随时撤销，DSH 退出后失效。" Style="{StaticResource minor}" Margin="0,6,0,0"/>
+  </StackPanel>
+  <TextBlock Grid.Row="3" Text="直接派发" FontSize="15" FontWeight="Bold" Margin="0,14,0,7"/>
+  <TextBox Grid.Row="4" Name="Body" Height="92" AcceptsReturn="True" MaxLength="12000" ToolTip="写明任务范围、验收方式和停止条件。"/>
+  <DockPanel Grid.Row="5" Margin="0,9,0,12">
+   <Button Name="Send" DockPanel.Dock="Right" Background="#3554C6" Foreground="White" Content="派发任务" Padding="20,9"/>
+   <StackPanel VerticalAlignment="Center">
+    <CheckBox Name="Queue" Visibility="Collapsed" Content="允许排队 · 未投递任务加密保留至重启后" Margin="0,0,0,4"/>
+    <CheckBox Name="Grant" Content="允许此窗口按原权限执行本次任务"/>
+    <CheckBox Name="Archive" Margin="0,4,0,0" Content="在本机保存本单回报，供重启后校验" FontSize="12"/></StackPanel>
+  </DockPanel>
+  <DockPanel Grid.Row="6" Margin="0,0,0,7">
+   <Button Name="Cancel" DockPanel.Dock="Right" Content="撤回任务" Margin="10,0,0,0"/>
+   <TextBlock DockPanel.Dock="Left" Text="执行回报" FontWeight="Bold" FontSize="15" VerticalAlignment="Center" Margin="0,0,12,0"/>
+   <ComboBox Name="History" DisplayMemberPath="Title" VerticalContentAlignment="Center" Padding="7,5"/>
+  </DockPanel>
+  <TextBox Grid.Row="7" Name="Report" IsReadOnly="True" Background="#F8FAFF" BorderThickness="0" AcceptsReturn="True"/>
+  <TextBlock Name="Warning" Grid.Row="8" MinHeight="20" Margin="0,7,0,0" Style="{StaticResource minor}" Foreground="#904D0F"/>
+ </Grid>
+ </Border>
+</Window>
