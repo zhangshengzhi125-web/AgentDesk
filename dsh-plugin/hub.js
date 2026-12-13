@@ -52,7 +52,7 @@ export class Hub {
     const {id,read,send}=grant
     if(grant.sender)await b.work.guard(source,grant.sender)
     if(grant.destination)await b.work.guard(id,grant.destination)
-    const list=target==='dsh'?await b.dshRows():await b[target].list()
+    const list=target==='dsh'?await b.dshRows():target==='codex'?await b.codex.list(false,[id]):await b.grok.list()
     const row=list.find(x=>x.id===id)
     if(!row||!allowed())fail('授权目标已失效。')
     if(q.action==='target')return {id,title:row.title,read,send}
@@ -73,6 +73,7 @@ export class Hub {
   async action(q,origin,source){
     const b=this.b,m=b.meeting
     const admin=origin===desktop
+    if(q.op==='project'&&admin)return b.projects.action(q)
     if(q.op==='tasks'&&admin)return b.tasks.desktop(q)
     if(q.op==='dispatch'&&['DSH 助手','Grok','Codex'].includes(origin)){
       const id=origin==='Grok'?b.grok.paired(q.code).id:origin==='Codex'?q.target:source
@@ -88,15 +89,21 @@ export class Hub {
       if(!['discussion','task','both'].includes(q.scope))fail('请选择值守范围。')
       q.signal.throwIfAborted()
       const taskScope=side==='grok'&&q.scope!=='discussion'
+      const projectId=q.project_id??undefined
+      if(projectId!==undefined&&(q.scope!=='task'||!q.expected||q.reconnect!=null||q.continuation||typeof projectId!=='string'||!projectId))
+        fail('项目值守需要本项目、指定原会话和仅任务范围，不能跨服务续接。')
       const recover=taskScope&&q.scope==='task'&&typeof q.reconnect==='string'&&/^[0-9a-f-]{36}$/.test(q.reconnect)
       if((q.reconnect!=null||q.continuation)&&(!recover||!q.expected))fail('自动重连限已选定的 Grok 原会话，仅接任务。')
       if(q.continuation&&b.grok.local.has(q.expected))
         b.tasks.outbox.restore(q.expected,q.code,q.reconnect,true)
       const row=side==='grok'?
-        taskScope&&q.expected&&!b.grok.local.has(q.expected)?b.tasks.restore(q):b.grok.paired(q.code):null
+        taskScope&&!projectId&&q.expected&&!b.grok.local.has(q.expected)?b.tasks.restore(q):b.grok.paired(q.code):null
       const id=side==='grok'?row.id:q.target
       if(side==='codex'&&!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))fail('缺少当前 Codex 对话编号。')
       if(q.expected&&q.expected!==id)fail('值守指令与本窗口不符。请在指定的原会话中使用。')
+      if(projectId!==undefined){
+        if(!b.projects.canWait(projectId,side,id))return {next:'stop',kind:'closed'}
+      }else if(b.projects.reserved(side,id))fail('请使用本项目的专用值守指令。')
       if(b.tasks.busy(side,id)&&!(taskScope&&b.tasks.forTarget(side,id).some(t=>t.state==='queued'||t.reconcile&&t.state==='stopping')))fail('请先核对本窗口尚未结束的任务。')
       if(m.holds(side,id)){
         const seat=m.current.attendance[side]
@@ -105,8 +112,8 @@ export class Hub {
       if(b.wake.pending.has(id)||b.wake.sinks.has(id))fail('该窗口已有值守或监听连接，请勿重复开启。')
       if(recover)b.tasks.outbox.remember(row,q.reconnect)
       try{
-        const wait=b.wake.wait(id,q.scope,q.signal)
-        if(taskScope)b.tasks.pump(id)
+        const wait=b.wake.wait(id,q.scope,q.signal,projectId)
+        if(taskScope&&!projectId)b.tasks.pump(id)
         const result=await wait
         if(recover&&b.tasks.aborter.signal.aborted&&result.next==='stop')return {kind:'service-restart',next:'stop'}
         return result
@@ -143,11 +150,12 @@ export class Hub {
       if(origin==='Codex'&&['receive','reply'].includes(q.action))return m.floor(q)
       if(admin){
         if(q.action==='start')return m.start(q)
+        if(q.action==='extend'||q.action==='finish')return m.revise(q)
         if(q.action==='stop'){
           if(!m.stop(q.id,q.side&&names[q.side]?names[q.side]+' 的讨论授权已撤销，已停止后续发言。':undefined))fail('这场讨论已经结束。')
-          return m.status(true)
+          return m.poll(q)
         }
-        if(q.action==='dismiss'){m.cancelProposal(q.id);return m.status(true)}
+        if(q.action==='dismiss'){m.cancelProposal(q.id);return m.poll(q)}
       }
     }
     if(q.op==='contacts'&&admin){
@@ -167,6 +175,7 @@ export class Hub {
       if(q.action!=='disconnect'&&m.holds('grok',id)&&m.current.attendance.grok)
         fail('此窗口已选连续参会。请用 grok_attend 接收本场发言。')
       if(q.action==='disconnect'){
+        b.projects.disconnect('grok',id)
         b.tasks.disconnect(id)
         b.tasks.outbox.forget(id)
         b.wake.end(id)

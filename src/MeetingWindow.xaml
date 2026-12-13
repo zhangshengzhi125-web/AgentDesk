@@ -62,18 +62,28 @@
      <Button Name="Dismiss" Content="撤回提议" DockPanel.Dock="Right" Visibility="Collapsed" Padding="10,6"/>
      <TextBlock Name="Mode" TextTrimming="CharacterEllipsis" Text="多方讨论" FontWeight="Bold" FontSize="22"/>
     </DockPanel>
-    <TextBlock Margin="0,7,0,15" Style="{StaticResource subtle}" Text="仅讨论，不派单。每轮各发言一次，发起方在最后一轮汇总。" TextWrapping="Wrap"/>
+    <TextBlock Margin="0,7,0,13" Style="{StaticResource subtle}" Text="仅讨论，不派单。每轮各发言一次，发起方在最后一轮汇总。" TextWrapping="Wrap"/>
     <Border CornerRadius="10" Background="#FCFDFF" BorderBrush="#C9D4EB" BorderThickness="1" Padding="12,8">
      <Grid><TextBox Name="Topic" AutomationProperties.Name="议题" FontSize="15" BorderThickness="0" Background="Transparent" Height="62" VerticalScrollBarVisibility="Auto" AcceptsReturn="True" TextWrapping="Wrap" MaxLength="2000"/>
      <TextBlock Name="TopicHint" Text="本次讨论要解决什么问题？" Style="{StaticResource subtle}" VerticalAlignment="Top" Margin="4" IsHitTestVisible="False"/></Grid>
     </Border>
-    <WrapPanel Margin="0,12,0,13">
-     <TextBlock Text="发起与汇总" VerticalAlignment="Center" Margin="0,0,8,0"/>
-     <ComboBox Name="Chair" Width="110" Margin="0,0,16,0" AutomationProperties.Name="发起与汇总"/>
-     <TextBlock Text="约定轮数" VerticalAlignment="Center" Margin="0,0,8,0"/>
-     <ComboBox Name="Rounds" Width="87" Margin="0,0,12,0" AutomationProperties.Name="约定轮数"/>
-     <TextBlock Name="Budget" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#3652BF" FontSize="13"/>
+    <WrapPanel Name="Setup" Margin="0,12,0,10">
+     <TextBlock Text="发起与汇总" VerticalAlignment="Center" Margin="0,0,7,0" FontSize="13"/>
+     <ComboBox Name="Chair" Width="97" Margin="0,0,14,0" AutomationProperties.Name="发起与汇总"/>
+     <TextBlock Text="轮数" VerticalAlignment="Center" Margin="0,0,6,0" FontSize="13"/>
+     <ComboBox Name="Rounds" IsEditable="True" IsTextSearchEnabled="False" Width="76" Margin="0,0,12,0" AutomationProperties.Name="约定轮数，可直接输入"/>
+     <CheckBox Name="Continuous" Content="持续讨论" Margin="0,0,14,0" VerticalAlignment="Center"/>
+     <TextBlock Name="Budget" VerticalAlignment="Center" FontWeight="SemiBold" Foreground="#3652BF" FontSize="13" TextWrapping="Wrap"/>
     </WrapPanel>
+    <TextBlock Name="PlanHint" TextWrapping="Wrap" Foreground="#637593" FontSize="12" Margin="0,0,0,10"/>
+    <DockPanel Name="Controls" Margin="0,10,0,10" Visibility="Collapsed">
+     <Button Name="Finish" DockPanel.Dock="Right" Content="下一轮收尾" Padding="12,7" FontSize="13" ToolTip="本轮照常完成，再进行最后一轮并汇总。"/>
+     <StackPanel Name="More" Orientation="Horizontal" DockPanel.Dock="Left">
+      <TextBox Name="Extra" Text="5" Width="52" MaxLength="4" Padding="5,4" VerticalContentAlignment="Center" AutomationProperties.Name="追加轮数" BorderBrush="#C9D4EB"/>
+      <Button Name="Extend" Content="追加轮数" Padding="11,7" Margin="6,0,9,0" FontSize="13"/>
+     </StackPanel>
+     <TextBlock Name="ChangeHint" Style="{StaticResource subtle}" TextWrapping="Wrap" Margin="0,0,7,0"/>
+    </DockPanel>
     <ProgressBar Name="Progress" Background="#EBEFF8" Foreground="#425FD8" BorderThickness="0" Height="4" Maximum="3"/>
     <Border Name="AttendancePanel" Background="#F1F5FD" CornerRadius="10" Margin="0,10,0,0" Padding="12,6,9,7" Visibility="Collapsed">
      <StackPanel>
@@ -90,7 +100,14 @@
     </Border>
     <DockPanel Margin="0,15,0,6">
      <Button Name="Copy" Content="复制纪要" DockPanel.Dock="Right" Padding="10,5" FontSize="12"/>
-     <TextBlock Name="Heading" Text="讨论记录" FontWeight="SemiBold" FontSize="16" VerticalAlignment="Center"/>
+     <Button Name="ProjectDraft" Content="转为项目草稿" DockPanel.Dock="Right" Visibility="Collapsed" Margin="0,0,6,0" ToolTip="带入议题与总结，核对范围并单独授权后才会执行" Padding="9,5" FontSize="12" Foreground="#0C6855" Background="#E1F5F0"/>
+     <TextBlock Name="Heading" Text="讨论记录" FontWeight="SemiBold" FontSize="15" VerticalAlignment="Center" TextWrapping="Wrap"/>
+    </DockPanel>
+    <DockPanel Name="Pages" Margin="0,0,0,4" Visibility="Collapsed">
+     <Button Name="Latest" Content="回到最新" DockPanel.Dock="Right" Padding="9,4" FontSize="12"/>
+     <Button Name="Previous" Content="上一页" DockPanel.Dock="Left" Padding="9,4" FontSize="12"/>
+     <Button Name="Next" Content="下一页" DockPanel.Dock="Left" Margin="5,0,9,0" Padding="9,4" FontSize="12"/>
+     <TextBlock Name="Range" Style="{StaticResource subtle}"/>
     </DockPanel>
    </StackPanel>
    <Grid Grid.Row="1">
@@ -108,7 +125,7 @@
     <TextBlock Name="Warning" TextWrapping="Wrap" Foreground="#AD4916" FontSize="13" Margin="0,5,0,4"/>
     <DockPanel>
      <Button Name="Go" DockPanel.Dock="Right" Margin="12,0,0,0" Content="开始讨论" Background="#3957CE" Foreground="White" FontWeight="Bold" Padding="20,11"/>
-     <Button Name="Stop" DockPanel.Dock="Right" Content="停止讨论" Background="#FCE8E5" Foreground="#AD332C" FontWeight="Bold" Padding="20,11" Visibility="Collapsed"/>
+     <Button Name="Stop" DockPanel.Dock="Right" Content="立即停止" Background="#FCE8E5" Foreground="#AD332C" FontWeight="Bold" Padding="18,11" Visibility="Collapsed"/>
      <TextBlock Name="State" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="13" Foreground="#536588"/>
     </DockPanel>
    </StackPanel>

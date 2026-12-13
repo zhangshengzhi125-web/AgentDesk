@@ -51,6 +51,8 @@ namespace AgentDesk
         DateTime nextList=DateTime.MinValue;
         Desktop independent;
         MeetingWindow meeting;
+        ProjectWindow projects;
+        bool supportsProjects;
         bool supportsTasks,supportsStandby;
         readonly Dictionary<string,Window> taskWindows=new Dictionary<string,Window>();
         string Name { get { return side=="dsh"?"DSH":side=="grok"?"Grok":"Codex"; } }
@@ -115,6 +117,13 @@ namespace AgentDesk
                     active.Closed+=(a,b)=>taskWindows.Remove(key);
                     active.Show();
                 }else {active.WindowState=WindowState.Normal;active.Activate();}
+            };
+            Btn("Projects").Click+=(s,e)=>{
+                if(projects==null){
+                    projects=new ProjectWindow();projects.Window.Owner=Window;
+                    projects.Window.Closed+=(a,b)=>projects=null;
+                    projects.Window.Show();
+                }else{projects.Window.WindowState=WindowState.Normal;projects.Window.Activate();}
             };
             Btn("Meeting").Click+=(s,e)=>{
                 if(meeting==null){meeting=new MeetingWindow(side=="dsh"?id:null);meeting.Window.Owner=Window;meeting.Window.Closed+=(a,b)=>meeting=null;meeting.Window.Show();}
@@ -340,6 +349,8 @@ namespace AgentDesk
             bool valid=connected&&id.Length>0&&rows.Any(r=>r.Id==id);
             Btn("NewWork").IsEnabled=connected&&currentRelease;
             Btn("Meeting").IsEnabled=connected&&currentRelease;
+            Btn("Projects").IsEnabled=connected&&supportsProjects;
+            Btn("Projects").ToolTip=supportsProjects?"设置协调窗口、拆单及交叉复核":"请点击 DSH 顶栏刷新按钮，加载 4.8.0 项目服务。";
             Btn("Tasks").IsEnabled=connected&&currentRelease&&!choosing&&(!AtGrok||valid);
             if(OfflineGrok)valid=false;
             Btn("Configure").IsEnabled=valid&&currentRelease&&!busy&&!sending&&!choosing;
@@ -372,6 +383,7 @@ namespace AgentDesk
         {
             if(!connected&&Label("Alert").Text.StartsWith("服务已断开"))Notice(null);
             connected=true;currentRelease=Object.Equals(value.Get("release"),4);supportsTasks=Yes(value,"supportsTasks");supportsStandby=Yes(value,"supportsStandby");
+            supportsProjects=Yes(value,"supportsProjects");
             if(!pinned)Window.Title="AgentDesk · 多方协作台  "+GrokSidebar.Build+"     服务 "+(value.Str("loadedVersion")??"版本未确认");
             shared=pinned?id:value.Str("selected")??"";
             var signature=Json.Encode(value.Get("items"));

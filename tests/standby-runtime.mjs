@@ -112,6 +112,60 @@ export async function standby({machine,program,home,env,call,name,run,pair,targe
     const {pending:stop}=await arm('codex',cx,'bridge_standby')
     await call('tasks',{action:'stopStandby',side:'codex',id:targets.codex,grant:targets.codex})
     assert.equal((await stop).next,'stop')
+    if(process.argv.includes('--project')&&machine.mockInbox){
+      const project=(action,opt={})=>call('project',{action,...opt})
+      const options=await project('options')
+      assert.equal(options.maxMembers,7)
+      const seats=options.items
+      const member=side=>seats.find(m=>m.side===side&&m.id===targets[side])
+      const second=seats.find(m=>m.side==='dsh'&&m.id!==targets.dsh)
+      assert.ok(second)
+      assert.equal(options.maxParallel,4)
+      const start=await project('startParallel',{parallel:2,members:{lead:member('codex'),a:member('dsh'),b:second,c:member('grok')},
+        goal:'隔离协作联调',criteria:'原窗口返回同步结果',scope:'仅使用测试数据',limit:2,retries:0,
+        confirmed:true,sheet:join(home,'standby.md'),report:home})
+      assert.ok(start.ok,start.error)
+      const project_id=start.id
+      await new Promise((resolve,reject)=>{
+        const monitor=net.createConnection('\\\\.\\pipe\\'+name,()=>{
+          monitor.write(JSON.stringify({op:'monitor',client:'Grok',target:targets.grok})+'\n')
+        })
+        monitor.once('data',()=>{monitor.destroy();reject(Error('ordinary monitor attached to project'))})
+        monitor.once('error',reject)
+        monitor.once('end',resolve)
+        monitor.setTimeout(4000,()=>monitor.destroy(Error('monitor did not close')))
+      })
+      const step=async(side,stage,message,more)=>{
+        const codex=side==='codex',fn=codex?cx:gx,tool=codex?'bridge_review':'grok_work'
+        const event=await fn(codex?'bridge_standby':'grok_standby',{scope:'task',expected:targets[side],project_id})
+        assert.equal(event.next,'claim')
+        assert.equal(event.project_id,project_id)
+        const task_id=event.task_id
+        const job=await fn(tool,{action:'claim',task_id})
+        assert.equal(job.project_id,project_id)
+        assert.equal(job.next,codex?'review':'execute')
+        assert.ok((codex?job.task:job.project_prompt).includes('【'+stage+'】'))
+        if(!codex)assert.ok(job.project_prompt.includes('窗口同步成功'))
+        const ack=await fn(tool,{action:'complete',task_id,ticket:job.ticket,message})
+        assert.equal(ack.delivered,true)
+        assert.equal(ack.continue_project,more)
+      }
+      await step('codex','拆分计划',JSON.stringify({items:[
+        {title:'同步',task:'确认返回结果',owner:'a',reviewer:'c',batch:1,paths:['test/a.txt']},
+        {title:'复验',task:'在第二窗口验证',owner:'b',reviewer:'c',batch:1,paths:['test/b.txt']}
+      ]}),true)
+      await step('grok','交叉复核',JSON.stringify({decision:'pass',reason:'同步结果符合预期'}),true)
+      await step('grok','交叉复核',JSON.stringify({decision:'pass',reason:'第二窗口已验证'}),true)
+      const finished=gx('grok_standby',{scope:'task',expected:targets.grok,project_id})
+      finished.catch(()=>{})
+      await step('codex','项目总结','隔离项目已完成',false)
+      assert.equal((await finished).next,'stop')
+      const review=await project('status')
+      assert.equal(review.state,'review',review.note)
+      assert.deepEqual(review.items.map(i=>[i.owner,i.reviewer,i.state]),[['a','c','复核通过'],['b','c','复核通过']])
+      assert.equal((await project('accept',{id:project_id,revision:review.revision})).state,'accepted')
+      console.log('PASS: parallel batch via Codex app-server, two DSH sessions, one shared Grok MCP reviewer with mock inbox and automatic standby release')
+    }
     const after=await rpc('thread/turns/list',{threadId:targets.codex,limit:5,itemsView:'full'})
     assert.equal(after.data.length,1)
     console.log('PASS: desktop stop releases Codex standby, no second writer or extra model turn')

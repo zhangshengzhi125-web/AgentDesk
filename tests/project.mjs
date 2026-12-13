@@ -1,0 +1,753 @@
+// Offline integration: real project, routing, claims and ledger. No host, CLI,
+// desktop conversations or user-installed adapter is needed.
+import assert from 'node:assert/strict'
+import {randomUUID} from 'node:crypto'
+import {copyFileSync,existsSync,mkdirSync,readFileSync,readdirSync,writeFileSync} from 'node:fs'
+import {dirname,join,resolve} from 'node:path'
+import {fileURLToPath,pathToFileURL} from 'node:url'
+import {setImmediate as turn} from 'node:timers/promises'
+import {fixtureInbox} from './fixture-inbox.mjs'
+
+const root=resolve(dirname(fileURLToPath(import.meta.url)),'..')
+const scratch=join(root,'.build','project-'+randomUUID())
+const plugin=join(scratch,'dsh-plugin')
+mkdirSync(plugin,{recursive:true})
+// Never import a user's local.json, even when run directly from the installation.
+for(const entry of readdirSync(join(root,'dsh-plugin'),{withFileTypes:true})){
+  if(entry.isFile()&&(entry.name==='package.json'||entry.name.endsWith('.js')))
+    copyFileSync(join(root,'dsh-plugin',entry.name),join(plugin,entry.name))
+}
+assert(!existsSync(join(plugin,'local.json')))
+for(const key of ['CODEX_HOME','GROK_HOME','DSH_HOME','AGENTDESK_DATA'])process.env[key]=join(scratch,key)
+const load=name=>import(pathToFileURL(join(plugin,name+'.js')).href)
+const {Bridge}=await load('bridge')
+const {Grok}=await load('grok')
+const {Xiaoge}=await load('xiaoge')
+const desk='桌面协作台'
+const plan=(...owners)=>JSON.stringify({items:owners.map((owner,i)=>({
+  owner,title:'Feature '+(i+1),task:'Implement item '+(i+1)+' in the supplied fixture'
+}))})
+const assigned=(...pairs)=>JSON.stringify({items:pairs.map(([owner,reviewer],i)=>({
+  owner,reviewer,title:'Component '+(i+1),task:'Verify fixture '+(i+1)
+}))})
+const batches=(...rows)=>JSON.stringify({items:rows.map(([owner,reviewer,batch=1,paths],i)=>({
+  owner,reviewer,batch,paths:paths??['src/item-'+(i+1)+'.js'],title:'Job '+(i+1),task:'Build fixture '+(i+1)
+}))})
+const review=(decision='pass',reason='Evidence checked')=>JSON.stringify({decision,reason})
+const good=async promise=>{const r=await promise;assert.equal(r.ok,true,r.error);return r}
+const denied=async promise=>assert.equal((await promise).ok,false,'operation must be rejected')
+
+// DSH delivery is held until the test emits the actual receipt events. The
+// assertions can then pause or withdraw after dispatch, before the reply.
+async function scenario(name,test){
+  const home=join(scratch,'.build','assurance-'+randomUUID())
+  mkdirSync(home,{recursive:true})
+  const route={provider:'offline',model:'fixture'}
+  const team=Object.fromEntries(['lead',...'abcdefg'].map(k=>[k,{side:'dsh',id:'session-'+randomUUID(),route}]))
+  const seats={lead:team.lead,a:team.a,b:team.b}
+  const codex={id:randomUUID(),side:'codex'}
+  const g=new Grok({exe:'',home,room:home})
+  const pair=g.pair('Synthetic Grok')
+  const grok={id:pair.id,side:'grok'}
+  const adapter=fixtureInbox(Xiaoge,home)
+  const sheet=join(home,'task.txt')
+  writeFileSync(sheet,'Offline test only')
+  const delivered=[],inbox=[]
+  let notify,direct=0
+  const cx={
+    list:async()=>[{id:codex.id,title:'Synthetic Codex'}],
+    read:async()=>({busy:false,messages:[]}),
+    check:async id=>assert.equal(id,codex.id),
+    send:async()=>{direct++;throw Error('A project must never fall back to a direct Codex write')},
+    dispose(){}
+  }
+  const ctrl={
+    list:async()=>({items:Object.values(team).map(({id})=>({sessionId:id,agentAvailable:true,
+      projections:{values:{title:id,modelSelection:{next:route}}}}))}),
+    page:async()=>({records:[]}),state:async()=>({running:false}),
+    prompt:async({sessionId,requestId,content})=>{
+      const event=(type,data)=>bridge.event({id:sessionId},{type,data,seq:1})
+      event('user/message',{source:{rpcId:requestId}})
+      const message={sessionId,text:content[0].text,reply(text,reason='completed'){
+        event('assistant/message',{message:{content:[{type:'text',text}]}})
+        event('turn/end',{reason})
+      }}
+      delivered.push(message);inbox.push(message);notify?.()
+      return {accepted:true}
+    }
+  }
+  const bridge=new Bridge({sessionController:ctrl},cx,g)
+  bridge.work.current=async()=>route
+  bridge.tasks.inbox=new adapter()
+  const options={goal:'Fixture goal',scope:'Only fixture test data',criteria:'Tests must pass',
+    limit:3,retries:1,members:seats,confirmed:true,sheet,report:home}
+  const project=(action,args={},origin=desk)=>bridge.dispatch({op:'project',action,...args},origin)
+  const start=opt=>good(project('start',{...options,...opt}))
+  const parallel=opt=>good(project('startParallel',{...options,parallel:2,...opt}))
+  const status=()=>good(project('status'))
+  const controller=new AbortController(),signal=controller.signal
+  let timer
+  const timeout=new Promise((_,reject)=>{
+    timer=setTimeout(()=>reject(Error('No event in '+name)),8000)
+  })
+  const wait=async predicate=>{
+    const changes=bridge.meeting.changes
+    for(;;){
+      const rev=changes.revision
+      const s=await status()
+      if(predicate(s))return s
+      assert(!['blocked','stopped','accepted','review'].includes(s.state),'Unexpected '+s.state+' '+s.note)
+      await changes.wait(rev,signal)
+    }
+  }
+  const state=wanted=>wait(s=>s.state===wanted)
+  const nextCall=async()=>{
+    if(!inbox.length)await new Promise(resolve=>{notify=resolve})
+    notify=null
+    const call=inbox.shift()
+    assert.ok(call.text.includes(options.goal),'Goal must travel with the task')
+    return call
+  }
+  const receive=async role=>{
+    const call=await nextCall()
+    assert.equal(call.sessionId,team[role].id,'Expected DSH '+role)
+    return call
+  }
+  // Keep every receipt outstanding until all requested owners have actually
+  // received their prompts. A sequential implementation cannot pass this check.
+  const simultaneous=async roles=>{
+    const remaining=new Map([...roles].map(role=>[team[role].id,role]))
+    const calls={}
+    for(let i=0;i<roles.length;i++){
+      const call=await nextCall()
+      const role=remaining.get(call.sessionId)
+      assert.ok(role,'Unexpected or duplicate delivery in '+roles)
+      remaining.delete(call.sessionId)
+      calls[role]=call
+    }
+    return calls
+  }
+  const reply=async(role,text,reason)=>{const call=await receive(role);call.reply(text,reason);return call.text}
+  const counts=n=>{
+    for(const table of ['claims','jobs']){
+      assert.equal(bridge.ledger.db.prepare('SELECT count(*) n FROM '+table).get().n,n,table)
+    }
+  }
+  const remote=(who,request)=>who===codex?bridge.dispatch({target:who.id,...request},'Codex'):
+    bridge.dispatch({code:pair.code,...request},'Grok')
+  const arm=(who,project_id,extra={})=>remote(who,{op:'standby',project_id,scope:'task',expected:who.id,signal,hold:true,...extra})
+  const claim=async(who,project_id,pending)=>{
+    const event=await good(pending)
+    assert.equal(event.next,'claim')
+    assert.equal(event.project_id,project_id)
+    const worker=(action,extra={})=>remote(who,{op:'worker',action,task_id:event.task_id,...extra})
+    if(who===codex)await denied(worker('claim',{target:randomUUID()}))
+    else await denied(worker('claim',{code:'wrong-pair'}))
+    const work=await good(worker('claim'))
+    assert.equal(work.project_id,project_id)
+    assert.equal(work.next,who===codex?'review':'execute')
+    if(who===grok){
+      assert.ok(work.project_prompt.includes(options.goal))
+      const fields=JSON.parse(work.task)
+      assert.ok(fields.read.includes(options.goal))
+      assert.ok(fields.stop.includes(options.scope)&&fields.stop.includes(options.criteria))
+    }
+    await denied(worker('claim'))
+    const ticket={ticket:work.ticket}
+    assert.equal((await good(worker('status',ticket))).next,'continue')
+    return async message=>{
+      const args={...ticket,message}
+      const r=await good(worker('complete',args))
+      assert(r.delivered)
+      assert.equal(r.next,'stop')
+      assert.equal(r.project_id,project_id)
+      await denied(worker('complete',args))
+      return r
+    }
+  }
+  try{
+    await Promise.race([test({options,seats,team,bridge,codex,grok,home,delivered,project,start,status,
+      state,wait,receive,reply,counts,arm,claim,remote,parallel,simultaneous}),timeout])
+    assert.equal(direct,0)
+    assert.equal(bridge.wake.pending.size,0)
+    assert.equal(bridge.tasks.grants.size,0,'Project must not confer general dispatch rights')
+    console.log('PASS: '+name)
+  }finally{clearTimeout(timer);controller.abort();bridge.dispose()}
+}
+
+await scenario('desktop-only start, explicit approval and bounded distinct members',async({
+  project,options,seats,team,codex,grok,counts,status
+})=>{
+  assert.equal((await status()).state,'idle')
+  const catalog=await good(project('options'))
+  assert.equal(catalog.maxMembers,7)
+  for(const member of [...Object.values(team),codex,grok])assert.ok(catalog.items.some(row=>row.id===member.id))
+  assert(!JSON.stringify(catalog).includes('"code":'))
+  for(const actor of ['Codex','DSH 助手','Grok','DSH']){
+    await denied(project('start',options,actor))
+    await denied(project('startGroup',{...options,members:team},actor))
+    await denied(project('status',{},actor))
+  }
+  await denied(project('startGroup',options))
+  for(const bad of [
+    {confirmed:false},{goal:' '},{scope:''},{criteria:''},{limit:0},{limit:13},{retries:-1},{retries:4},
+    {members:{...seats,b:seats.a}},{members:{...seats,b:seats.lead}},
+    {members:{...seats,a:codex}},{members:{...seats,a:grok},sheet:'relative.txt'},
+    {members:{lead:team.lead,a:team.a}},{members:{...seats,d:team.d}},
+    {members:{...seats,unknown:team.c}},{members:{...team,h:grok}},
+    {members:{...team,g:team.c}},{members:{...team,g:team.lead}},{members:{...team,g:codex}},
+    {members:{...team,g:{side:'grok',id:'desktop-'+randomUUID()}}},
+    {members:{...team,g:{...team.g,route:{...team.g.route,model:'changed'}}}},
+    {members:{...seats,b:{...seats.b,route:{...seats.b.route,model:'changed'}}}}
+  ])await denied(project('start',{...options,...bad}))
+  assert.equal((await status()).state,'idle')
+  counts(0)
+})
+
+await scenario('DSH plan, pause in flight, cross-review, new repair and explicit final acceptance',async({
+  project,options,counts,delivered,start,reply,receive,state,status,bridge,seats
+})=>{
+  const {id}=await start()
+  await denied(bridge.dispatch({op:'tasks',action:'assign',...seats.a,grant:seats.a.id,
+    task_id:randomUUID(),task:'outside project',project:{id}},desk))
+  await denied(bridge.dispatch({op:'tasks',action:'authorize',...seats.a,grant:seats.a.id,
+    from:'dsh',source:seats.lead.id},desk))
+  const targets={dsh:seats.a.id,dsh2:seats.b.id}
+  const meeting={op:'meeting',action:'start',owner:'fixture',topic:'Reserved seat test',
+    seats:Object.keys(targets),targets,grants:targets,chair:'human',rounds:1}
+  await denied(bridge.dispatch(meeting,desk))
+  await denied(project('start',options))
+  await denied(project('stop',{id:randomUUID()}))
+  await denied(project('stop',{id},'Codex'))
+  await denied(project('accept',{id,revision:(await status()).revision}))
+  await reply('lead',plan('a','b'))
+  const first=await receive('a')
+  assert(first.text.includes('Implement item 1'))
+  assert.equal((await good(project('pause',{id}))).state,'paused')
+  first.reply('First draft')
+  await turn()
+  assert.equal((await status()).state,'paused')
+  assert.equal(delivered.length,2)
+  await good(project('resume',{id}))
+  assert((await reply('b',review('rework','Missing case 987'))).includes('First draft'))
+  assert((await reply('a','Repaired implementation')).includes('Missing case 987'))
+  assert((await reply('b',review())).includes('Repaired implementation'))
+  assert((await reply('b','Second component')).includes('Implement item 2'))
+  assert((await reply('a',review())).includes('Second component'))
+  await reply('lead','Final report')
+  const final=await state('review')
+  assert.equal(final.items.length,2)
+  assert.deepEqual(final.items.map(x=>x.reviewer),['b','a'],'legacy plans retain the other member as reviewer')
+  assert.equal(final.items[0].report,'Repaired implementation')
+  assert.equal(final.items[1].report,'Second component')
+  assert.equal(final.summary,'Final report')
+  assert.equal(new Set(final.events.map(e=>e.task_id).filter(Boolean)).size,8)
+  await denied(project('accept',{id,revision:final.revision-1}))
+  assert.equal((await good(project('accept',{id,revision:final.revision}))).state,'accepted')
+  counts(8)
+  // Same meeting must be allowed after acceptance. No real participant is contacted.
+  bridge.meeting.ask=async()=>'fixture reply'
+  await good(bridge.dispatch(meeting,desk))
+  await bridge.meeting.current.finished
+  assert.equal(bridge.meeting.current.state,'completed')
+})
+
+await scenario('Eight windows reserve every seat and keep the designated owner and reviewer through repair',async({
+  team,bridge,project,options,reply,state,counts,delivered
+})=>{
+  // Send a shuffled member object. Role keys, not JSON field order, determine identity.
+  const members=Object.fromEntries(Object.entries(team).reverse())
+  const {id}=await good(project('startGroup',{...options,members,limit:4}))
+  const checkReserved=value=>{
+    for(const {side,id} of Object.values(team))assert.equal(bridge.projects.reserved(side,id),value)
+  }
+  checkReserved(true)
+  await good(project('pause',{id}))
+  checkReserved(true)
+  await denied(bridge.dispatch({op:'tasks',action:'assign',...team.g,grant:team.g.id,
+    task_id:randomUUID(),task:'unrelated work'},desk))
+  const targets={dsh:team.d.id,dsh2:team.f.id}
+  const meeting={op:'meeting',action:'start',owner:'fixture',topic:'Reserved extra members',
+    seats:Object.keys(targets),targets,grants:targets,chair:'human',rounds:1}
+  await denied(bridge.dispatch(meeting,desk))
+  await good(project('resume',{id}))
+  const pairs=[['g','d'],['b','f'],['e','a'],['c','g']]
+  await reply('lead',assigned(...pairs))
+  assert((await reply('g','First version')).includes('Verify fixture 1'))
+  assert((await reply('d',review('rework','Cover sample 42'))).includes('First version'))
+  assert((await reply('g','Sample 42 passed')).includes('Cover sample 42'))
+  assert((await reply('d',review())).includes('Sample 42 passed'))
+  for(const [i,[owner,reviewer]] of pairs.entries()){
+    if(i===0)continue
+    const report='Checked sample '+(i+1)
+    assert((await reply(owner,report)).includes('Verify fixture '+(i+1)))
+    assert((await reply(reviewer,review())).includes(report))
+  }
+  checkReserved(true)
+  await reply('lead','All four components verified')
+  const final=await state('review')
+  assert.equal(Object.keys(final.members).length,8)
+  for(const [role,member] of Object.entries(team))assert.equal(final.members[role].id,member.id)
+  assert.deepEqual(final.items.map(item=>[item.owner,item.reviewer]),pairs)
+  assert.deepEqual(final.items.map(item=>item.attempt),[2,1,1,1])
+  assert.equal(new Set(delivered.map(m=>m.sessionId)).size,8)
+  assert.equal(new Set(final.events.map(e=>e.task_id).filter(Boolean)).size,12)
+  await good(project('accept',{id,revision:final.revision}))
+  checkReserved(false)
+  counts(12)
+  bridge.meeting.ask=async()=>'fixture reply'
+  await good(bridge.dispatch(meeting,desk))
+  await bridge.meeting.current.finished
+  assert.equal(bridge.meeting.current.state,'completed')
+})
+
+for(const [name,invalid] of [
+  ['missing explicit reviewer',['a']],
+  ['self-review',['c','c']],
+  ['unselected executor',['d','b']],
+  ['unselected reviewer',['b','d']],
+  ['coordinator as reviewer',['a','lead']]
+]){
+  await scenario('Expanded roster rejects '+name+' before dispatching even the first valid item',async({
+    start,seats,team,reply,state,counts,delivered,bridge
+  })=>{
+    await start({members:{...seats,c:team.c}})
+    await reply('lead',assigned(['c','b'],invalid))
+    await state('blocked')
+    assert.equal(delivered.length,1)
+    assert.equal(bridge.projects.reserved(team.c.side,team.c.id),false)
+    counts(1)
+  })
+}
+
+await scenario('Codex coordinator: project-bound wake, claim, receipt, rearm and release',async({
+  start,seats,codex,arm,claim,reply,state,counts
+})=>{
+  const {id}=await start({members:{...seats,lead:codex}})
+  await state('waiting')
+  counts(0)
+  await denied(arm(codex,randomUUID()))
+  await denied(arm(codex,undefined))
+  await denied(arm(codex,id,{scope:'both'}))
+  await denied(arm(codex,id,{expected:randomUUID()}))
+  const submit=await claim(codex,id,arm(codex,id))
+  const done=await submit(plan('a'))
+  assert.equal(done.continue_project,true)
+  const standby=arm(codex,id)
+  await reply('a','Implemented')
+  await reply('b',review())
+  const summarize=await claim(codex,id,standby)
+  const summary=await summarize('Coordinator report')
+  assert.equal(summary.continue_project,false)
+  assert.equal((await state('review')).summary,'Coordinator report')
+  assert.equal((await good(arm(codex,id))).next,'stop')
+  counts(4)
+})
+
+await scenario('Codex, DSH and Grok use project waits, cross-review and stop at final handoff',async({
+  start,seats,codex,grok,arm,claim,reply,state,counts,home,bridge
+})=>{
+  const {id}=await start({members:{...seats,lead:codex,a:grok}})
+  const first=arm(grok,id)
+  const planReply=await claim(codex,id,arm(codex,id))
+  assert.equal((await planReply(plan('a','b'))).continue_project,true)
+  const lead=arm(codex,id)
+  await first
+  const leaked=[]
+  const detach=bridge.wake.attach(grok.id,event=>leaked.push(event))
+  try{await bridge.tasks.pump(grok.id,true)}finally{detach()}
+  assert.deepEqual(leaked,[],'Ordinary monitor must never replay a project task')
+  const implement=await claim(grok,id,first)
+  assert.equal((await implement('Grok result')).continue_project,true)
+  const pending=arm(grok,id)
+  assert((await reply('b',review())).includes('Grok result'))
+  await reply('b','DSH result')
+  const verify=await claim(grok,id,pending)
+  const result=await verify(review())
+  const closing=result.continue_project&&arm(grok,id)
+  const summarize=await claim(codex,id,lead)
+  await summarize('All reviewed')
+  await state('review')
+  if(closing)assert.equal((await good(closing)).next,'stop')
+  counts(6)
+  const files=readdirSync(join(home,'tasks'))
+  assert.equal(files.length,2)
+  for(const file of files)assert.equal(JSON.parse(readFileSync(join(home,'tasks',file),'utf8')).status,'done')
+})
+
+await scenario('A fourth window can join as Grok under a Codex coordinator and exchange work with both DSH members',async({
+  start,seats,codex,grok,arm,claim,reply,state,counts
+})=>{
+  const {id}=await start({members:{...seats,lead:codex,c:grok}})
+  const submit=await claim(codex,id,arm(codex,id))
+  await submit(assigned(['a','c'],['c','b']))
+  const lead=arm(codex,id)
+  await reply('a','Fixture prepared')
+  const verify=await claim(grok,id,arm(grok,id))
+  assert.equal((await verify(review())).continue_project,true)
+  const implement=await claim(grok,id,arm(grok,id))
+  assert.equal((await implement('Grok fixture complete')).continue_project,true)
+  const closing=arm(grok,id)
+  assert((await reply('b',review())).includes('Grok fixture complete'))
+  const summarize=await claim(codex,id,lead)
+  await summarize('Team verified')
+  const final=await state('review')
+  assert.deepEqual(final.items.map(i=>i.reviewer),['c','b'])
+  assert.equal((await good(closing)).next,'stop')
+  counts(6)
+})
+
+for(const [name,first,second,expected,retries=0] of [
+  ['Invalid coordinator output','No structured plan',null,1],
+  ['Plan exceeds approved task count',plan('a','b'),null,1],
+  ['Invalid peer decision',plan('a'),'Looks good',3],
+  ['Peer explicitly blocked despite available retries',plan('a'),review('blocked','Permission required'),3,1],
+  ['No remaining repair allowance',plan('a'),review('rework'),3]
+]){
+  await scenario(name+' stops without automatic escalation',async({start,reply,state,project,counts})=>{
+    const {id}=await start({limit:1,retries})
+    await reply('lead',first)
+    if(second){await reply('a','Worker report');await reply('b',second)}
+    const stopped=await state('blocked')
+    await denied(project('accept',{id,revision:stopped.revision}))
+    await denied(project('resume',{id}))
+    assert.equal((await good(project('stop',{id}))).state,'stopped')
+    counts(expected)
+  })
+}
+
+await scenario('Implementation blocked by permissions never reaches review',async({
+  start,reply,state,counts
+})=>{
+  await start()
+  await reply('lead',plan('a'))
+  await reply('a','【阻塞】需要原窗口核验权限')
+  await state('blocked')
+  counts(2)
+})
+
+await scenario('One allowed repair does not silently authorize a second repair',async({
+  start,reply,state,counts
+})=>{
+  await start({retries:1})
+  await reply('lead',plan('b','a'))
+  await reply('b','Attempt 1')
+  await reply('a',review('rework','Missing evidence 1'))
+  assert((await reply('b','Attempt 2')).includes('Missing evidence 1'))
+  await reply('a',review('rework','Missing evidence 2'))
+  const final=await state('blocked')
+  assert.equal(final.items[0].attempt,2)
+  assert.equal(final.items[1].attempt,0)
+  assert.equal(final.summary,'')
+  counts(5)
+})
+
+await scenario('Failed DSH turn stops the project instead of trusting its answer',async({
+  start,reply,state,counts
+})=>{
+  await start()
+  await reply('lead',plan('a'),'error')
+  await state('blocked')
+  counts(1)
+})
+
+await scenario('Withdrawal during DSH work prevents additional dispatch on a late receipt',async({
+  start,reply,project,receive,status,counts
+})=>{
+  const {id}=await start()
+  await reply('lead',plan('a'))
+  const active=await receive('a')
+  await good(project('stop',{id}))
+  active.reply('Late answer')
+  await turn()
+  assert.equal((await status()).state,'stopped')
+  counts(2)
+})
+
+await scenario('Route change after planning prevents work at the new model',async({
+  start,seats,bridge,receive,state,delivered
+})=>{
+  await start()
+  const planning=await receive('lead')
+  const previous=bridge.work.current
+  bridge.work.current=async id=>id===seats.a.id?{provider:'offline',model:'other'}:previous(id)
+  planning.reply(plan('a'))
+  await state('blocked')
+  assert.equal(delivered.length,1)
+})
+
+await scenario('Stopping a project releases an idle Grok worker in the last slot and rejects stale rearm',async({
+  start,team,grok,arm,receive,project,counts,bridge
+})=>{
+  const members={...team,g:grok}
+  const {id}=await start({members})
+  const active=await receive('lead')
+  const unused=arm(grok,id)
+  await good(project('stop',{id}))
+  assert.equal((await good(unused)).next,'stop')
+  assert.equal((await good(arm(grok,id))).next,'stop')
+  for(const member of Object.values(members))assert.equal(bridge.projects.reserved(member.side,member.id),false)
+  active.reply(assigned(['g','f']))
+  await turn()
+  counts(1)
+})
+
+await scenario('Losing an extra Grok reviewer blocks the project even while a different worker is busy',async({
+  start,seats,grok,arm,receive,reply,remote,state,counts,bridge,delivered
+})=>{
+  const members={...seats,c:grok}
+  const {id}=await start({members})
+  const waiting=arm(grok,id)
+  await reply('lead',assigned(['a','c'],['b','a']))
+  const working=await receive('a')
+  assert.equal((await good(remote(grok,{op:'mail',action:'disconnect'}))).disconnected,true)
+  assert.equal((await good(waiting)).next,'stop')
+  working.reply('Late result')
+  await turn()
+  await state('blocked')
+  for(const member of Object.values(members))assert.equal(bridge.projects.reserved(member.side,member.id),false)
+  assert.equal(delivered.length,2)
+  counts(2)
+})
+
+await scenario('Cancellation while DSH is busy stops the pending delivery',async({
+  start,bridge,project,delivered,status
+})=>{
+  let observe
+  const seen=new Promise(resolve=>{observe=resolve})
+  bridge.ctrl.state=async()=>{observe();return {running:true}}
+  const {id}=await start()
+  await seen
+  await turn()
+  await good(project('stop',{id}))
+  bridge.ctrl.state=async()=>({running:false})
+  bridge.activity.emit()
+  await turn()
+  assert.equal((await status()).state,'stopped')
+  assert.equal(delivered.length,0)
+  assert.equal(bridge.ledger.db.prepare('SELECT count(*) n FROM claims').get().n,0)
+})
+
+await scenario('Parallel work requires desktop approval, matching start operation and explicit capacity',async({
+  options,team,project,status,counts
+})=>{
+  assert.equal((await good(project('options'))).maxParallel,4)
+  const config={...options,members:team,parallel:2,limit:6}
+  for(const actor of ['Codex','DSH 助手','Grok','DSH'])await denied(project('startParallel',config,actor))
+  await denied(project('startParallel',options))
+  for(const bad of [
+    {confirmed:false},{parallel:1},{parallel:5},{parallel:2.5},{parallel:'2'},
+    {parallel:3,members:options.members},{parallel:3,limit:2}
+  ])await denied(project('startParallel',{...config,...bad}))
+  await denied(project('start',{...options,parallel:2}))
+  await denied(project('startGroup',config))
+  assert.equal((await status()).state,'idle')
+  counts(0)
+  const ordered=await good(project('startGroup',{...config,parallel:1}))
+  assert.equal(ordered.parallel,1)
+  await good(project('stop',{id:ordered.id}))
+})
+
+for(const [name,invalid] of [
+  ['missing batch and path information',assigned('ab','ba')],
+  ['more operations than approved',batches('ab','ba','ca')],
+  ['one writer assigned twice',batches('ab','ac')],
+  ['overlapping paths in a later batch',batches('ab',['b','c',2,['src/lib']],['c','a',2,['SRC/lib/ui.js']])],
+  ['indeterminate write scope in a shared batch',batches('ab',['b','a',1,[]])]
+]){
+  await scenario('Reject entire parallel plan before dispatch for '+name,async({parallel,team,reply,state,counts})=>{
+    await parallel({members:team})
+    await reply('lead',invalid)
+    await state('blocked')
+    counts(1)
+  })
+}
+
+await scenario('Four simultaneous writers and four reviewers keep the right evidence despite reversed replies',async({
+  parallel,team,reply,simultaneous,state,status,counts,delivered
+})=>{
+  await parallel({members:team,parallel:4,limit:4})
+  await reply('lead',batches('ad','bc','cb','da'))
+  const writers=await simultaneous('abcd')
+  const active=async(kind,roles)=>{
+    const s=await status()
+    assert.equal(s.parallel,4)
+    assert.equal(s.batch,1)
+    assert.equal(s.active.length,4)
+    assert.deepEqual(s.active.map(x=>x.index).sort(),[1,2,3,4])
+    assert.equal(new Set(s.active.map(x=>x.task_id)).size,4)
+    for(const row of s.active){
+      assert.equal(row.role,roles[row.index-1])
+      assert.equal(row.kind,kind)
+      assert.equal(row.waiting,false)
+      assert.ok(row.task_id)
+    }
+    return s.active.map(x=>x.task_id)
+  }
+  const writerIds=await active('implement','abcd')
+  for(const role of 'dcb')writers[role].reply('Result from '+role)
+  await turn()
+  assert.equal(delivered.length,5,'no review before the final implementation')
+  writers.a.reply('Result from a')
+  const reviews=await simultaneous('dcba')
+  const reviewIds=await active('review','dcba')
+  assert.equal(new Set([...writerIds,...reviewIds]).size,8)
+  for(const [i,role] of [...'abcd'].entries()){
+    const owner='dcba'[i]
+    assert.ok(reviews[role].text.includes('Result from '+owner))
+    for(const prompt of [writers[owner].text,reviews[role].text]){
+      assert.ok(prompt.includes('src/item-'+(4-i)+'.js'))
+    }
+    reviews[role].reply(review('pass','Verified by '+role))
+  }
+  await reply('lead','All four verified')
+  const done=await state('review')
+  assert.deepEqual(done.active,[])
+  assert.deepEqual(done.items.map(i=>i.report),[...'abcd'].map(k=>'Result from '+k))
+  assert.deepEqual(done.items.map(i=>i.review),[...'dcba'].map(k=>'Verified by '+k))
+  counts(10)
+})
+
+await scenario('Shared reviewer receives only one task at a time, with pause and batch boundaries respected',async({
+  parallel,team,project,reply,receive,simultaneous,state,counts,delivered
+})=>{
+  const {id}=await parallel({members:team})
+  await reply('lead',batches('ac','bc',['c','a',2,[]]))
+  const writers=await simultaneous('ab')
+  await good(project('pause',{id}))
+  writers.b.reply('Second result')
+  writers.a.reply('First result')
+  await turn()
+  assert.equal(delivered.length,3,'paused jobs must not advance to review')
+  await good(project('resume',{id}))
+  const first=await receive('c')
+  await turn()
+  assert.equal(delivered.length,4)
+  const secondFirst=first.text.includes('Second result')
+  assert.ok(secondFirst||first.text.includes('First result'))
+  await good(project('pause',{id}))
+  first.reply(review())
+  await turn()
+  assert.equal(delivered.length,4,'pause must also hold later reviews for this same person')
+  await good(project('resume',{id}))
+  const second=await receive('c')
+  assert.ok(second.text.includes(secondFirst?'First result':'Second result'))
+  assert.equal(delivered.length,5)
+  second.reply(review())
+  assert.ok((await reply('c','Independent follow-up')).includes('Build fixture 3'))
+  await reply('a',review())
+  await reply('lead','Batch summary')
+  const done=await state('review')
+  assert.deepEqual(done.items.map(i=>i.batch),[1,1,2])
+  counts(8)
+})
+
+await scenario('Repairs wait for every review, reuse the original pair, then release the next batch',async({
+  parallel,team,reply,simultaneous,state,counts,delivered
+})=>{
+  await parallel({members:team})
+  await reply('lead',batches('ac','bd',['a','b',2,['src/item-1.js']]))
+  const writers=await simultaneous('ab')
+  writers.a.reply('Incomplete output')
+  writers.b.reply('Valid output')
+  const peers=await simultaneous('cd')
+  peers.c.reply(review('rework','Add test 823'))
+  await turn()
+  assert.equal(delivered.length,5,'do not write while peer review is still active')
+  peers.d.reply(review())
+  assert.ok((await reply('a','Fixed output')).includes('Add test 823'))
+  assert.ok((await reply('c',review())).includes('Fixed output'))
+  assert.ok((await reply('a','Follow-up output')).includes('Build fixture 3'))
+  await reply('b',review())
+  await reply('lead','Both batches ready')
+  const done=await state('review')
+  assert.deepEqual(done.items.map(i=>i.attempt),[2,1,1])
+  assert.equal(done.items[1].report,'Valid output')
+  counts(10)
+})
+
+for(const stopped of [true,false]){
+  await scenario((stopped?'User withdrawal':'Peer failure')+' releases all in-flight parallel jobs and ignores late receipts',async({
+    parallel,team,bridge,project,reply,simultaneous,state,status,counts,delivered
+  })=>{
+    const {id}=await parallel({members:team,parallel:3})
+    await reply('lead',batches('ad','be','cf'))
+    const writers=await simultaneous('abc')
+    if(stopped)await good(project('stop',{id}))
+    else writers.a.reply('【阻塞】Insufficient scope')
+    const expected=stopped?'stopped':'blocked'
+    const done=await state(expected)
+    assert.deepEqual(done.active,[])
+    for(const key of stopped?'abc':'bc'){
+      const [row]=bridge.tasks.forTarget('dsh',team[key].id)
+      assert.equal(bridge.tasks.authorized(row),false)
+      assert.equal(bridge.projects.reserved('dsh',team[key].id),false)
+      writers[key].reply('Late answer')
+    }
+    await turn()
+    assert.equal((await status()).state,expected)
+    assert.equal(delivered.length,4)
+    counts(4)
+  })
+}
+
+await scenario('An unarmed Grok member does not block its concurrent DSH peer, and reviews stay paired',async({
+  parallel,seats,grok,arm,claim,receive,reply,state,status,counts
+})=>{
+  const {id}=await parallel({members:{...seats,a:grok}})
+  await reply('lead',batches('ab','ba'))
+  const dsh=await receive('b')
+  const running=await status()
+  assert.equal(running.state,'running')
+  assert.equal(running.active.find(row=>row.role==='a').waiting,true)
+  assert.equal(running.active.find(row=>row.role==='b').waiting,false)
+  const write=await claim(grok,id,arm(grok,id))
+  dsh.reply('DSH output')
+  assert.equal((await write('Grok output')).continue_project,true)
+  const verify=await claim(grok,id,arm(grok,id))
+  assert.ok((await reply('b',review())).includes('Grok output'))
+  assert.equal((await verify(review())).continue_project,true)
+  const closing=arm(grok,id)
+  await reply('lead','Joint work checked')
+  assert.equal((await good(closing)).next,'stop')
+  const final=await state('review')
+  assert.deepEqual(final.items.map(i=>i.report),['Grok output','DSH output'])
+  counts(6)
+})
+
+for(const action of ['cancelled','complete']){
+  await scenario('A failed DSH job revokes its claimed Grok sibling before '+action+' and prevents duplicate receipts',async({
+    parallel,seats,grok,arm,remote,receive,reply,state,counts,home,bridge,status
+  })=>{
+    const {id}=await parallel({members:{...seats,b:grok}})
+    const invite=arm(grok,id)
+    await reply('lead',batches('ab','ba'))
+    const dsh=await receive('a')
+    const {task_id}=await good(invite)
+    const worker=(action,extra)=>remote(grok,{op:'worker',action,task_id,...extra})
+    const claimed=await good(worker('claim'))
+    assert.equal(claimed.next,'execute')
+    const ticket={ticket:claimed.ticket}
+    dsh.reply('【阻塞】Permission needed')
+    await state('blocked')
+    assert.equal((await good(worker('status',ticket))).next,'cancel')
+    const ack=await good(worker(action,{...ticket,message:action==='cancelled'?'Stopped':'Late result'}))
+    assert.equal(ack.delivered,false)
+    assert.equal(ack.continue_project,false)
+    await denied(worker('complete',{...ticket,message:'Repeated result'}))
+    assert.equal((await good(arm(grok,id))).next,'stop')
+    counts(3)
+    const external=JSON.parse(readFileSync(join(home,'tasks',claimed.id+'.json'),'utf8'))
+    const local=bridge.ledger.read(task_id)
+    if(action==='cancelled'){
+      assert.equal(external.status,'blocked','Acknowledged cancellations must retire the claimed inbox task')
+      assert.equal(local.state,'cancelled')
+    }else{
+      assert.notEqual(external.status,'done')
+      assert.equal(local.state,'late')
+      const stopped=await status()
+      assert.equal(stopped.state,'blocked')
+      assert.equal(stopped.items[1].report,'')
+    }
+  })
+}

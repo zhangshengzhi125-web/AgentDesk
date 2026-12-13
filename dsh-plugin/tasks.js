@@ -104,6 +104,7 @@ export class TaskDesk {
     if(!this.ready(id)||this.draining.has(id))return
     const current=this.forTarget('grok',id).find(pending)
     if(current){
+      if(current.project)return
       // An interrupted listener may reconnect before claim. Reuse only the
       // notification. Never submit to the inbox a second time.
       if(current.state==='queued'&&current.external&&this.authorized(current)){
@@ -162,6 +163,7 @@ export class TaskDesk {
     const sender=from==='dsh'?await this.b.work.current(source):null
     if(from==='dsh'&&!sender)fail('无法核对派单窗口模型。')
     if(side==='dsh')await this.b.work.guard(id,q.route)
+    if(this.b.projects?.reserved(side,id)||this.b.projects?.reserved(from,source))fail('项目窗口不可另行委托派单。')
     if(this.grants.has(k)||this.aborter.signal.aborted)fail('请先核对并撤销原派单权限。')
     if([src,dest].some(r=>r.side==='grok'&&!this.b.grok.local.get(r.id)?.code))fail('Grok 已断开。')
     this.grants.set(k,{grant_id:randomUUID(),side,id,from,source,sender,route:q.route,sourceTitle:src.title,title:dest.title})
@@ -210,7 +212,7 @@ export class TaskDesk {
     if(q.action!=='status'||!t||t.delegate!==g)fail('只能查询本次授权下自己派发的任务。')
     return {task_id:t.task_id,state:t.state,report:t.report}
   }
-  async desktop(q,delegate){
+  async desktop(q,delegate,project){
     const {side,id,task_id}=q
     if(!['grok','codex','dsh'].includes(side)||!validId(id)||id==='@new')fail('请固定一个已有窗口。')
     if(q.action==='status')return this.status(side,id)
@@ -251,16 +253,23 @@ export class TaskDesk {
     }else if(side==='codex'){
       await this.b.codex.check(id)
       if(initial&&this.b.wake.pending.get(id)!==initial)fail('原窗口值守已变化，本次未派发。')
-      if(this.b.wake.pending.has(id)&&!this.b.wake.accepts(id,'task'))fail('此窗口仅值守讨论，未派发任务。')
+      if(this.b.wake.pending.has(id)&&!this.b.wake.accepts(id,'task',project?.id))fail('值守范围不符，未派发任务。')
     }
     else {
       if(!this.b.grok.local.get(id)?.code)fail('请选择已登记的 Grok 桌面会话。')
       if(initial&&initial.scope==='discussion')fail('此窗口只值守讨论，不接任务。')
-      if(!buffered&&!this.b.wake.sinks.has(id)&&!this.b.wake.accepts(id,'task'))fail('小格事件监听未接入，未向待领格派单。')
+      if(!buffered&&!this.b.wake.sinks.has(id)&&!this.b.wake.accepts(id,'task',project?.id))fail('小格事件监听未接入，未向待领格派单。')
       if(!this.inbox.ready)fail('未找到已核对的小格接口，未派单。')
       this.inbox.parse(body)
     }
     if(this.aborter.signal.aborted)fail('当前连接已关闭。')
+    // Only the in-process scheduler supplies project. Never trust a wire field.
+    if(this.b.projects?.reserved(side,id,project?.id))fail('项目期间不能另向此窗口派单。')
+    if(project){
+      if(!this.b.projects.issuing(project,side,id))fail('本项目已暂停或结束，未投递。')
+      if(side!=='dsh'&&(!initial||initial!==this.b.wake.pending.get(id)||!this.b.wake.accepts(id,'task',project.id)))
+        fail('项目值守已变化，未投递。')
+    }
     if(delegate&&(this.grants.get(key(side,id))!==delegate||this.b.meeting.holds(delegate.from,delegate.source)||this.busy(delegate.from,delegate.source)))fail('派单授权已变化或来源正在参与其他任务。')
 
     const grant=delegate?.grant_id||task_id,dest=key(side,id)
@@ -274,9 +283,9 @@ export class TaskDesk {
       if(this.backlog(id).length>=maxWaiting)fail('排队已满，请等待前面的任务完成或撤回。')
     }else{
       if(side==='grok'&&this.backlog(id).length)fail('已有排队任务，请按顺序入队。')
-      this.b.meeting.ensureFree(side,id)
+      this.b.meeting.ensureFree(side,id,project?.id)
     }
-    const t={task_id,side,id,task:body,grant,delegate,archive:!delegate&&q.archive===true,source:delegate?.sourceTitle||'工作台本人',
+    const t={task_id,side,id,task:body,grant,delegate,project,archive:!delegate&&q.archive===true,source:project?'协作项目 · '+project.id.slice(-6):delegate?.sourceTitle||'工作台本人',
       state:buffered?'waiting':'queued',updated:Date.now(),report:buffered?'排队中，等待原窗口接单。':'已入账，准备投递。'}
     if(!this.ledger.add(task_id,dest,payload,grant,buffered?()=>this.outbox.enqueue(this.b.grok.local.get(id),t):null))return this.status(side,id)
     this.rows.set(task_id,t);this.changed()
@@ -298,15 +307,18 @@ export class TaskDesk {
       if(!live()){if(item.status==='open')this.blockExternal(t);return}
       this.ledger.note(t.task_id,'inbox',{external:item.id})
       if(item.status!=='open'||item.needs_zhang){this.finish(t,'blocked',item.block_reason||'小格已阻塞此单。');return}
-      t.report=(this.b.wake.signal(t.id,'task',t.task_id)||this.b.wake.send(t.id,'task',t.task_id))?'已通知监听端，等待原窗口领取。':'监听已断开，未确认领取，请核对原单。'
+      const notified=this.b.wake.signal(t.id,'task',t.task_id,t.project?.id)||(!t.project&&this.b.wake.send(t.id,'task',t.task_id))
+      if(!notified&&t.project){this.blockExternal(t);this.finish(t,'blocked','项目值守已断开，未确认领取。请核对原单。');return}
+      t.report=notified?'已通知监听端，等待原窗口领取。':'监听已断开，未确认领取，请核对原单。'
       this.changed();return
     }
-    if(t.side==='codex'&&this.b.wake.signal(t.id,'task',t.task_id)){
+    if(t.side==='codex'&&this.b.wake.signal(t.id,'task',t.task_id,t.project?.id)){
       t.review=true
       t.report='已通知原会话，等待领取只读分析。'
       this.changed();return
     }
-    const prompt=(t.delegate?'获授权的派单窗口提交了任务，可查看本单回报。':'用户通过工作台提交任务。')+
+    if(t.project&&t.side==='codex')fail('项目协调窗口未值守，不改用直接写入。')
+    const prompt=t.project?t.task:(t.delegate?'获授权的派单窗口提交了任务，可查看本单回报。':'用户通过工作台提交任务。')+
       '任务编号 '+t.task_id+'。请在原权限及任务范围内完成并验证，报告结果。不得转派或扩权。额外授权须用户确认。\n'+t.task
     if(t.side==='dsh'){
       let sent
@@ -342,14 +354,15 @@ export class TaskDesk {
       this.claim(t)
       if(t.review){
         t.ticket=randomUUID()
-        return {next:'review',task_id:t.task_id,ticket:t.ticket,task:t.task,source:t.source,
+        return {next:'review',task_id:t.task_id,ticket:t.ticket,task:t.task,source:t.source,...(t.project?{project_id:t.project.id}:{}),
           note:'仅分析本单提供的文字。禁止执行命令、调用其他工具、修改文件、分享原会话内容或转派。仅通过 bridge_review 回报。'}
       }
       try{await this.inbox.claim(t,()=>this.authorized(t))}
       catch(e){this.uncertain(t,'原单未确认领取，未启动执行。');throw e}
       if(!this.authorized(t)){this.blockExternal(t);this.finish(t,'cancelled','领取期间撤销。');return {next:'cancel'}}
       t.ticket=randomUUID()
-      return {next:'execute',task_id:t.task_id,id:t.external,ticket:t.ticket,task:t.task,source:t.source}
+      return {next:'execute',task_id:t.task_id,id:t.external,ticket:t.ticket,task:t.task,source:t.source,
+        ...(t.project?{project_id:t.project.id,project_prompt:t.project.prompt}:{})}
     }
     if(!t.ticket||q.ticket!==t.ticket)fail('回执无效，请核对原任务。')
     const open=()=>this.authorized(t)&&t.state==='working'
@@ -361,13 +374,21 @@ export class TaskDesk {
     }
     if(!['complete','cancelled','fail'].includes(q.action))fail('未知任务操作。')
     delete t.ticket
-    if(open()&&!t.review){
-      try{await this.inbox.finish(t,q.action==='complete',msg,open)}
+    // An authenticated cancellation acknowledgement may close only the
+    // already claimed external ticket, never publish a result after revocation.
+    const withdrawn=()=>!!t.project&&t.revoked&&t.state==='stopping'&&!t.reconcile&&
+      q.action==='cancelled'&&!this.aborter.signal.aborted
+    if(!t.review&&(open()||withdrawn())){
+      try{
+        if(withdrawn())await this.inbox.finish(t,false,'协作项目已停止，原会话已确认取消。',withdrawn)
+        else await this.inbox.finish(t,q.action==='complete',msg,open)
+      }
       catch(e){this.uncertain(t,'原单回执未确认，请核对原单。');throw e}
     }
     const delivered=open()
     this.finish(t,q.action==='complete'?'reported':q.action==='cancelled'?'cancelled':'failed',msg)
-    return {delivered,next:'stop'}
+    return {delivered,next:'stop',...(t.project?{project_id:t.project.id,
+      continue_project:delivered&&q.action==='complete'&&t.project.kind!=='summary'&&this.b.projects.canWait(t.project.id,side,id)}:{})}
   }
   disconnect(id){
     for(const g of this.grants.values())if(g.from==='grok'&&g.source===id||g.side==='grok'&&g.id===id)this.revoke(g)

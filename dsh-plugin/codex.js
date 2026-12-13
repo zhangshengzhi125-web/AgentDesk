@@ -100,7 +100,7 @@ export class Codex {
     this.api = api
     this.live = new Map()
     this.changes=new Changes()
-    this.api.onDisconnect=()=>{this.live.clear();this.changes.emit()}
+    this.api.onDisconnect=()=>{this.page=null;this.live.clear();this.changes.emit()}
     this.api.onEvent=(method,param)=>this.event(method,param)
   }
   event(method,p) {
@@ -115,16 +115,47 @@ export class Codex {
       this.api.call('thread/unsubscribe',{threadId:p.threadId}).catch(()=>{})
     }
   }
-  async list(force=false) {
-    if (!force && this.rows && Date.now()-this.at<4000) return this.rows
-    const {data} = await this.api.call('thread/list',{limit:100,currentAccountOnly:true,sortKey:'updated_at',archived:false,sourceKinds:['appServer','vscode','cli','exec']})
-    this.at=Date.now()
-    return this.rows=data.filter(t=>!t.ephemeral && !t.parentThreadId && codexId.test(t.id))
+  async threadPage(includedThreadIds,cursor) {
+    const params={limit:100,currentAccountOnly:true,sortKey:'updated_at',archived:false,sourceKinds:['appServer','vscode','cli','exec']}
+    if(includedThreadIds)params.includedThreadIds=includedThreadIds
+    if(cursor)params.cursor=cursor
+    const {data,nextCursor}=await this.api.call('thread/list',params)
+    const rows=data.filter(t=>!t.ephemeral && !t.parentThreadId && typeof t.id==='string' && codexId.test(t.id))
       .map(t=>({id:t.id,title:safeName(t.name)||'未命名对话 · '+t.id.slice(-6),project:basename(t.cwd||''),updated:t.updatedAt*1000,
         busy:t.status?.type==='active'||this.live.has(t.id),front:false,active:t.status?.type==='idle'||t.status?.type==='active'}))
+    return {rows,nextCursor}
+  }
+  async list(force=false,keep=[]) {
+    let page=this.page
+    if(force || !page || Date.now()-this.at>=4000){
+      page=await this.threadPage()
+      page.extra=new Map()
+      this.page=page
+      this.at=Date.now()
+    }
+    if(!page.nextCursor || !keep.length)return page.rows
+    const ids=[...new Set(keep.filter(id=>typeof id==='string' && codexId.test(id) && !page.rows.some(t=>t.id===id)))]
+    if(!ids.length)return page.rows
+    const missing=ids.filter(id=>!page.extra.has(id))
+    if(missing.length){
+      // Filter by the requested IDs before pagination. Older servers may ignore
+      // this filter, so follow their opaque cursors but retain only exact matches.
+      const found=new Map(),seen=new Set(),deadline=Date.now()+18000
+      let cursor
+      do{
+        const {rows,nextCursor}=await this.threadPage(missing,cursor)
+        for(const row of rows)if(missing.includes(row.id))found.set(row.id,row)
+        if(found.size===missing.length || !nextCursor)break
+        if(typeof nextCursor!=='string'||seen.has(nextCursor)||Date.now()>=deadline)fail('Codex 会话列表未能完整加载，请稍后刷新。')
+        seen.add(nextCursor)
+        cursor=nextCursor
+      }while(true)
+      for(const id of missing)page.extra.set(id,found.get(id))
+    }
+    return [...page.rows,...ids.map(id=>page.extra.get(id)).filter(Boolean)]
   }
   async check(id) {
-    if (!codexId.test(id) || !(await this.list()).some(t=>t.id===id)) fail('请选择列表中的 Codex 对话。')
+    if (typeof id!=='string' || !codexId.test(id) || !(await this.list(false,[id])).some(t=>t.id===id)) fail('请选择列表中的 Codex 对话。')
   }
   async read(id) {
     await this.check(id)

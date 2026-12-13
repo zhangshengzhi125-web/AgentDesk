@@ -135,7 +135,7 @@ async function hostReady(){
   const meta=stateFile()
   assert.equal(meta.pid,child.pid)
   assert.ok(meta.name!==old&&/^AgentDesk-[\da-f-]{36}$/i.test(meta.name))
-  assert.equal(meta.loadedVersion,'4.4.0')
+  assert.equal(meta.loadedVersion,'4.8.0')
   name=meta.name
   const l=await list()
   assert.ok(l.ok&&l.instance===meta.instance)

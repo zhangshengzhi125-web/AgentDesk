@@ -1,6 +1,7 @@
 import {Work} from './work.js'
 import {Ledger} from './ledger.js'
 import {TaskDesk} from './tasks.js'
+import {Projects} from './projects.js'
 import {Hub} from './hub.js'
 import {Changes,Wake,build,instance} from './events.js'
 import {randomUUID} from 'node:crypto'
@@ -57,6 +58,7 @@ export class Bridge {
     this.wake.updates.events.on('changed',()=>this.meeting.changed())
     this.ledger=ledger
     this.tasks=new TaskDesk(this)
+    this.projects=new Projects(this)
     this.front=new Map()
     this.bindings=new Map()
     this.busy=new Set()
@@ -66,14 +68,14 @@ export class Bridge {
     this.inbox=new Map()
     this.revision=0
   }
-  dispose() { this.meeting.dispose();this.tasks.dispose();this.ledger.close();this.wake.dispose();this.grok.dispose();this.codex.dispose(); this.streams.clear(); this.bindings.clear(); this.inbox.clear() }
+  dispose() { this.projects.dispose();this.meeting.dispose();this.tasks.dispose();this.ledger.close();this.wake.dispose();this.grok.dispose();this.codex.dispose(); this.streams.clear(); this.bindings.clear(); this.inbox.clear() }
   async toCodex(id,text,source) {
     this.meeting.ensureFree('codex',id)
     try { return await this.codex.send(id,text) }
     catch (e) {
       // Only an explicit rejection before turn/start qualifies. Never replay timeouts.
       if (!(e instanceof WindowOccupied)) throw e
-      const target=(await this.codex.list()).find(t=>t.id===id)
+      const target=(await this.codex.list(false,[id])).find(t=>t.id===id)
       if (!target || this.inbox.size>=80) fail('目标已占用，本地收件箱不可用。请稍后再试。')
       const number=randomUUID()
       this.inbox.set(number,{number,target:id,title:target.title,source:idOk(source)?source:'',text,time:Date.now()})
@@ -209,7 +211,7 @@ export class Bridge {
   }
   async dispatch(q,origin,source) {
     try {
-      if(['meeting','mail','attend','standby','tasks','dispatch','worker','contact','contacts','new'].includes(q?.op))
+      if(['meeting','mail','attend','standby','tasks','project','dispatch','worker','contact','contacts','new'].includes(q?.op))
         return {ok:true,...await this.hub.action(q,origin,source)}
       if(!['Codex','DSH','桌面协作台'].includes(origin))fail('该窗口未授权。')
       if (origin==='Codex' && ['inbox','receive'].includes(q?.op)) return this.inboxOp(q)
@@ -224,14 +226,16 @@ export class Bridge {
       if (op==='status') return {ok:true,version:2,release:4,loadedVersion:build,instance,selected:this.selected,revision:this.revision}
       const wrap=data=>({ok:true,side,id,selected:this.selected[side],revision:this.revision,...data})
       if (op==='list') {
-        const rows=dsh?await this.dshRows(q.refresh===true):await this[side].list(q.refresh===true)
+        const refresh=q.refresh===true
+        const rows=dsh?await this.dshRows(refresh):grok?await this.grok.list(refresh):
+          await this.codex.list(refresh,[this.selected.codex,this.bindings.get(q.source),origin==='桌面协作台'&&q.pin])
         const items=rows.slice(0,200)
         if(grok&&origin==='桌面协作台')items.push(...this.tasks.offline())
         const pinned=origin==='桌面协作台'&&rows.find(row=>row.id===q.pin)
         if(pinned&&!items.includes(pinned))items.push(pinned)
         const selected=rows.find(row=>row.id===this.selected[side])
         if (selected&&!items.includes(selected)) items.push(selected)
-        return wrap({release:4,loadedVersion:build,instance,supportsTasks:true,supportsStandby:true,items,total:rows.length,bound:this.bindings.get(q.source)||''})
+        return wrap({release:4,loadedVersion:build,instance,supportsProjects:true,supportsTasks:true,supportsStandby:true,items,total:rows.length,bound:this.bindings.get(q.source)||''})
       }
       if (!idOk(id)) fail('需要完整的目标会话编号。')
       if (op==='select') {
@@ -249,7 +253,7 @@ export class Bridge {
       }
       if (op==='read') {
         const view=dsh?await this.snapshot(id):grok?await this.grok.read(id):await this.codexView(id)
-        return wrap({...view,messages:limited(view.messages),busy:view.busy||this.meeting.holds(side,id)||this.tasks.busy(side,id)})
+        return wrap({...view,messages:limited(view.messages),busy:view.busy||this.meeting.holds(side,id)||this.tasks.busy(side,id)||this.projects.reserved(side,id)})
       }
       if (op==='send') {
         const text=validText(q.text)
@@ -278,7 +282,7 @@ export class Bridge {
       const source=exec.agent?.id
       const id=this.bindings.get(source)
       if (!id) fail('请用户在 多方协作台面板选好 Codex 会话，并允许本会话使用。')
-      const row=(await this.codex.list()).find(t=>t.id===id)
+      const row=(await this.codex.list(false,[id])).find(t=>t.id===id)
       if (!row) fail('此 Codex 对话已不可用。请重新选择。')
       if (args.action==='target') return {ok:true,id,title:row.title}
       if (args.id!==id) fail('目标不匹配。请重新查询目标。')

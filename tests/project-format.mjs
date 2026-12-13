@@ -1,0 +1,254 @@
+import assert from 'node:assert/strict'
+import {PublicError} from '../dsh-plugin/codex.js'
+import {makePrompt,maxMembers,maxParallel,memberKeys,parsePlan,parseReview} from '../dsh-plugin/project-format.js'
+
+const raw=JSON.stringify
+const reject=fn=>assert.throws(fn,e=>e instanceof PublicError&&/[\u4e00-\u9fff]/.test(e.message))
+const ticket={title:'分页',owner:'a',task:'修复第一条，验证 A:B 与 "C:D" 的显示'}
+const second={title:'统计',owner:'b',task:'按任务编号汇总'}
+const plan=[ticket,second]
+const wrap=value=>'\x60\x60\x60json\r\n'+raw(value)+'\r\n\x60\x60\x60'
+const result={decision:'pass',reason:'已经核对 A:B 和 "C:D"'}
+assert.deepEqual(parsePlan(raw({items:plan}),2),plan)
+assert.deepEqual(parsePlan(wrap({items:plan}),12),plan)
+assert.deepEqual(parseReview(wrap(result)),result)
+assert.deepEqual(parseReview(wrap({decision:'blocked',reason:'无权限核对'})),{decision:'blocked',reason:'无权限核对'})
+assert.deepEqual(parseReview('  '+raw({...result,decision:'rework'})+'\n'),{...result,decision:'rework'})
+const boundary={title:'题'.repeat(100),task:'单'.repeat(1000),owner:'a'}
+assert.deepEqual(parsePlan(raw({items:[boundary]}),1),[boundary])
+assert.equal(parseReview(raw({...result,reason:'据'.repeat(1000)})).reason.length,1000)
+console.log('PASS: exact plan and review shapes, escaped punctuation, fenced replies and boundary sizes')
+
+for(const malformed of [null,7,{},[],false,'',raw('text'),'null','[]','{}','no','{','  ',' '.repeat(16100),
+  wrap(result)+'more','prefix '+raw(result),raw(result)+raw(result),'\x60\x60\x60js\n'+raw(result)+'\n\x60\x60\x60']){
+  reject(()=>parsePlan(malformed,2))
+  reject(()=>parseReview(malformed))
+}
+for(const n of [undefined,0,-1,1.1,13,'4',true,NaN,Infinity])reject(()=>parsePlan(raw({items:[ticket]}),n))
+for(const bad of [[],[null],[{}],['task'],{one:ticket},null,[{...ticket,side:'a'}],
+  ...['A','Grok','lead','a ','__proto__',true,1,null,['a']].map(owner=>[{...ticket,owner}]),
+  [{...ticket,title:'x'.repeat(101)}],[{...ticket,task:'x'.repeat(1001)}],
+  [ticket,{...second,title:' 分页 '}],[{...ticket,title:'é'},{...second,title:'e\u0301'}]]){
+  reject(()=>parsePlan(raw({items:bad}),2))
+}
+reject(()=>parsePlan(raw({items:plan}),1))
+reject(()=>parsePlan(raw({items:[{...ticket,task:'【阻塞】用户未授权'}]}),1))
+reject(()=>parsePlan(raw({items:plan,another:false}),2))
+reject(()=>parsePlan('{"items":[],"\\u0069tems":['+raw(ticket)+']}',1))
+reject(()=>parsePlan('{"items":[{"owner":"b","title":"T","owner":"a","task":"U"}]}',1))
+for(const bad of ['yes','Pass','pass ','approved',1,true,null,['pass']]){
+  reject(()=>parseReview(raw({...result,decision:bad})))
+}
+for(const bad of ['',null,false,2,'   ','bad\nline','\t','\ufeff','\rfoo','x\u2028y','x\0y','x\u009cy','x\u202ey','x\ud800','\udfff']){
+  reject(()=>parseReview(raw({...result,reason:bad})))
+  for(const key of ['task','title'])reject(()=>parsePlan(raw({items:[{...ticket,[key]:bad}]}),2))
+}
+reject(()=>parseReview('{"decision":"rework","\\u0064ecision":"pass","reason":"x"}'))
+reject(()=>parseReview('{"decision":"pass","reason":"x","__proto__":null}'))
+reject(()=>parseReview(raw({...result,reason:'x'.repeat(1001)})))
+reject(()=>parseReview(raw({...result,reason:' 【阻塞】不能确认权限'})))
+assert.equal(parseReview(raw({decision:'blocked',reason:'【阻塞】权限不足'})).decision,'blocked')
+console.log('PASS: reject invalid JSON, extra fields, duplicate keys and titles, unknown roles, control characters and ambiguous decisions')
+
+const p={
+  id:'demo',goal:'验收测试\n复核分页功能',scope:'只在测试目录内验证',criteria:'覆盖第一条和最后一条',
+  limit:4,retries:1,members:{lead:{side:'codex'},a:{side:'dsh'},b:{side:'grok'}},
+  current:1,items:plan.map(row=>({...row,attempt:1,report:row.title+'的回报',review:row.title+'的复核'}))
+}
+const initial={...p,items:[],current:0}
+const planned=makePrompt(initial,'plan')
+assert.match(planned,/【拆分计划】/)
+assert.ok(planned.includes('DSH')&&planned.includes('Grok')&&planned.includes('1 至 4'))
+const fresh={...p,items:[{...ticket,attempt:1,review:'',report:''}]}
+assert.match(makePrompt(fresh,'implement'),/【执行】窗口 A/)
+const redo=makePrompt({...p,items:[{...p.items[0],attempt:2}]},'implement')
+assert.ok(redo.includes('返工')&&redo.includes('分页的复核')&&!redo.includes('统计的回报'))
+const verify=makePrompt(p,'review')
+assert.ok(verify.includes('立即停止并给出 blocked')&&verify.includes('只有证实了范围内可修复的缺陷时才给出 rework'))
+assert.ok(verify.includes('窗口 B 独立复核窗口 A')&&verify.includes('分页的回报')&&!verify.includes('统计的回报'))
+assert.match(makePrompt({...p,current:2},'review'),/窗口 A 独立复核窗口 B/)
+const summary=makePrompt(p,'summary')
+for(const row of p.items)assert.ok(summary.includes(row.report)&&summary.includes(row.review))
+for(const kind of ['plan','implement','review','summary']){
+  for(const key of ['goal','scope','criteria','members'])reject(()=>makePrompt({...p,[key]:null},kind))
+  reject(()=>makePrompt({...p,members:{...p.members,b:{side:'codex'}}},kind))
+}
+reject(()=>makePrompt(p,'other'))
+reject(()=>makePrompt(initial,'review'))
+reject(()=>makePrompt(initial,'summary'))
+reject(()=>makePrompt(fresh,'review'))
+reject(()=>makePrompt({...fresh,items:[{...ticket,attempt:2}]},'implement'))
+console.log('PASS: distinct lead, implementation, rework, cross-review and summary prompts with required evidence')
+
+const large={...p,goal:'目'.repeat(2000),scope:'域'.repeat(1000),criteria:'验'.repeat(1000),limit:12,
+  items:Array.from({length:12},(_,i)=>({...boundary,title:String(i).padStart(100,'题'),attempt:2,report:'😀'.repeat(8000),review:'💬'.repeat(500)}))}
+const original=raw(large)
+for(const kind of ['plan','implement','review','summary']){
+  const prompt=makePrompt(large,kind)
+  if(kind!=='review')assert.match(prompt,/只回复一行以【阻塞】开头的原因/)
+  assert.ok(prompt.length<=11000)
+  for(const text of [large.goal,large.scope,large.criteria,'不扩权','不转派'])assert.ok(prompt.includes(text))
+  assert.doesNotMatch(prompt,/[\ud800-\udfff]/u)
+  if(kind==='review'||kind==='summary')assert.match(prompt,/已截断/)
+  if(kind==='summary')for(const row of large.items)assert.ok(prompt.includes(row.title))
+}
+assert.equal(raw(large),original)
+console.log('PASS: 12 large tasks, Unicode-safe marked excerpts, unabridged goal and boundaries, 11000-character budget and immutable input')
+
+const seats=[...'abcdefg']
+assert.equal(maxMembers,seats.length)
+const fullTeam={lead:{side:'grok'},...Object.fromEntries(seats.map((k,i)=>[k,{side:i%2?'grok':'dsh'}]))}
+for(let n=2;n<=7;n++){
+  const selected=seats.slice(0,n)
+  const members=Object.fromEntries(['lead',...selected].reverse().map(k=>[k,fullTeam[k]]))
+  const keys=memberKeys(members)
+  assert.deepEqual(keys,selected)
+  const instructions=makePrompt({...initial,members},'plan')
+  for(const k of seats)assert.equal(instructions.includes('窗口 '+k.toUpperCase()+' 为'),selected.includes(k))
+  assert.equal(instructions.includes('reviewer'),n>2)
+  const example=instructions.split('\n').find(line=>line.startsWith('{"items":'))
+  const [item]=parsePlan(example,1,keys)
+  assert.equal(item.owner,'a')
+  assert.equal(item.reviewer,'b')
+}
+for(const members of [null,0,[],{},{a:p.members.a,b:p.members.b},{lead:p.members.lead,a:p.members.a},
+  {...p.members,d:p.members.a},{...p.members,c:{side:'codex'}},{...p.members,c:null},
+  {...p.members,c:{side:'Grok'}},{...p.members,lead:{side:'unknown'}},{...p.members,admin:p.members.a},
+  {...fullTeam,h:p.members.b},{...fullTeam,lead:null}]){
+  reject(()=>memberKeys(members))
+  reject(()=>makePrompt({...initial,members},'plan'))
+}
+console.log('PASS: validate contiguous 2 to 7 workers, coordinator types and generated plan examples independently of seat order')
+
+const trio=memberKeys(p.members)
+assert.deepEqual(parsePlan(raw({items:plan}),2,trio),[{...ticket,reviewer:'b'},{...second,reviewer:'a'}])
+assert.deepEqual(parsePlan(raw({items:[ticket,{...second,reviewer:'a'}]}),2,trio),[{...ticket,reviewer:'b'},{...second,reviewer:'a'}])
+const groupTask={...ticket,owner:'g',reviewer:'d'}
+assert.deepEqual(parsePlan(wrap({items:[groupTask]}),1,seats),[groupTask])
+const sample=raw({items:[{...ticket,reviewer:'b'}]})
+for(const keys of [null,'ab',{},[],['a'],['a','a'],['b','a'],['a','c'],['a','b','lead'],[...seats,'h'],Array(3)])
+  reject(()=>parsePlan(sample,1,keys))
+reject(()=>parsePlan(raw({items:[{...groupTask,other:'c'}]}),1,seats))
+for(const bad of [ticket,{...groupTask,owner:'d'},...['lead','h','A',' a','',null,['a'],false,1,'__proto__'].flatMap(k=>[
+  {...groupTask,owner:k},{...groupTask,reviewer:k}])]){
+  reject(()=>parsePlan(raw({items:[bad]}),1,seats))
+  for(const stage of ['implement','review','summary'])
+    reject(()=>makePrompt({...p,members:fullTeam,items:[{...bad,attempt:1,report:'结果',review:'复核'}]},stage))
+}
+reject(()=>parsePlan(raw({items:[ticket,{...second,reviewer:'a'}]}),2,seats))
+reject(()=>parsePlan(raw({items:[groupTask]}),1,seats.slice(0,6)))
+reject(()=>parsePlan(raw({items:[{...ticket,reviewer:'a'}]}),1,trio))
+reject(()=>parsePlan(raw({items:[{...ticket,reviewer:null}]}),1,trio))
+reject(()=>parsePlan('{"items":[{"reviewer":"c","\\u0072eviewer":"d","owner":"g","title":"T","task":"U"}]}',1,seats))
+reject(()=>parsePlan('{"items":[{"owner":"b","owner":"a","title":"T","task":"U"}]}',1,trio))
+console.log('PASS: named reviewer required for expanded teams, no self-review, out-of-team, duplicate or missing assignments')
+
+const expanded={...large,members:fullTeam,items:large.items.map((row,i)=>({
+  ...row,owner:seats[(i+6)%7],reviewer:seats[(i+3)%7]
+}))}
+const initialExpanded=raw(expanded)
+const fullSummary=makePrompt(expanded,'summary')
+assert.ok(fullSummary.length<=11000)
+assert.doesNotMatch(fullSummary,/[\ud800-\udfff]/u)
+for(const [i,row] of expanded.items.entries()){
+  const owner=row.owner.toUpperCase(),reviewer=row.reviewer.toUpperCase()
+  assert.ok(fullSummary.includes(row.title+' · '+owner+' 执行 · '+reviewer+' 复核'))
+  const current={...expanded,current:i+1}
+  const review=makePrompt(current,'review')
+  assert.ok(review.includes('窗口 '+reviewer+' 独立复核窗口 '+owner))
+  const redo=makePrompt(current,'implement')
+  assert.ok(redo.includes('【返工】窗口 '+owner+' 负责执行，窗口 '+reviewer+' 负责复核'))
+  for(const prompt of [review,redo,fullSummary]){
+    assert.ok(prompt.length<=11000)
+    for(const text of [row.title,expanded.goal,expanded.criteria,expanded.scope])assert.ok(prompt.includes(text))
+  }
+}
+assert.equal(raw(expanded),initialExpanded)
+console.log('PASS: all seven workers can execute, review and rework within the same bounded project summary')
+
+assert.equal(maxParallel,4)
+const one={...ticket,reviewer:'b',batch:1,paths:['src\\page.js','test/page.spec.js']}
+const two={...second,reviewer:'a',batch:1,paths:['src/stats.js']}
+const exclusive={...one,title:'汇总',batch:2,paths:[]}
+const independent=[one,two,exclusive,{...one,batch:3,title:'验证'}]
+const parseBatches=(items,parallel=2,keys=trio)=>parsePlan(raw({items}),12,keys,parallel)
+const parsed=parseBatches(independent)
+assert.deepEqual(parsed[0].paths,['src/page.js','test/page.spec.js'])
+assert.deepEqual(parsed.map(item=>item.batch),[1,1,2,3])
+assert.deepEqual(parsed[3].paths,parsed[0].paths)
+assert.deepEqual(parsePlan(raw({items:plan}),2,trio,1),parsePlan(raw({items:plan}),2,trio))
+const quad=seats.slice(0,4).map((owner,i)=>({
+  ...one,title:'工作 '+i,owner,reviewer:'g',paths:['src/'+i]
+}))
+assert.deepEqual(parseBatches(quad,4,seats),quad)
+assert.deepEqual(parseBatches([{...one,paths:[]}]),[{...one,paths:[]}])
+for(const parallel of [null,0,-1,1.5,5,NaN,'2',true]){
+  reject(()=>parseBatches([one],parallel,seats))
+  reject(()=>makePrompt({...initial,members:fullTeam,parallel},'plan'))
+}
+reject(()=>parseBatches([one],3))
+reject(()=>parseBatches(quad,3,seats))
+reject(()=>parseBatches([one],1))
+reject(()=>parseBatches(plan))
+reject(()=>parseBatches([{...one,reviewer:undefined}]))
+reject(()=>parseBatches([{...one,owner:'a',reviewer:'a'}]))
+reject(()=>parseBatches([{...one,owner:'c'}]))
+reject(()=>parseBatches([{...one,reviewer:'c'}]))
+reject(()=>parseBatches([one,{...two,owner:'a',reviewer:'b'}]))
+reject(()=>parseBatches([one,exclusive,two]))
+reject(()=>parseBatches([one,{...two,batch:3}]))
+reject(()=>parseBatches([one,{...two,paths:[]}]))
+reject(()=>parseBatches([{...one,paths:[]},two]))
+for(const batch of [undefined,null,0,2,-1,'1',true,1.1])reject(()=>parseBatches([{...one,batch}]))
+reject(()=>parsePlan('{"items":[{"b\\u0061tch":1,'+raw(one).slice(1)+']}',2,trio,2))
+reject(()=>parsePlan('{"items":[{"paths":[],'+raw(one).slice(1)+']}',2,trio,2))
+console.log('PASS: explicit parallel protocol, contiguous batches, exclusive jobs, unique owners, shared reviewers and legacy serial compatibility')
+
+for(const paths of [undefined,null,{},'src',true,[0],[{}],[null],[['src']],['A','a'],['src/a','src'],
+  ['H'.repeat(241)],Array.from({length:9},(_,i)=>'entry'+i)]){
+  reject(()=>parseBatches([{...one,paths}]))
+}
+for(const path of ['',' ',' .','..','.','src/.','src/../lib','../x','src/','/root','src//test','src\\',
+  'C:\\test','d:src','\\\\server\\share','\\\\?\\C:\\src','a:b','./script','foo;bar/../x',
+  'src/...','a/. /b','a/../b','a/ .. /b','src /a','src/a.','src/.\\x','src/foo*','src/file?.js',
+  'src/PRN','con.js','COM1','com².js','LPT0','nul.mjs','aux .txt','conin$.js','dir/COM9/',
+  'dir/CONOUT$','src/\\bad','src/<x>','src/\0','src/\rline','src/a\nb','a\tb','a\u202eb','\ud800',
+  'src/．．/a','src／file','a/\ubf00\u200db']){
+  reject(()=>parseBatches([{...one,paths:[path]}]))
+}
+for(const [first,last] of [['src','SRC'],['Src','SRC/foo'],['src\\nested','src'],['a/b','a\\B\\c'],
+  ['élève','E\u0301le\u0300ve/test'],['Ｆｏｏ','foo/x']]){
+  reject(()=>parseBatches([{...one,paths:[first]},{...two,paths:[last]}]))
+  assert.equal(parseBatches([{...one,paths:[first]},{...two,batch:2,paths:[last]}]).length,2)
+}
+assert.equal(parseBatches([{...one,paths:['src']},{...two,paths:['src2']}]).length,2)
+const maxPaths=Array.from({length:8},(_,i)=>'d/'+i+'x'.repeat(237))
+assert.deepEqual(parseBatches([{...one,paths:maxPaths}])[0].paths,maxPaths)
+console.log('PASS: bounded project-relative paths, Windows device and segment restrictions, case and Unicode aliases, ancestor conflicts only within a batch')
+
+const parallelProject={...p,parallel:2,items:parsed.map(row=>({...row,attempt:1,report:'结果',review:'结论'}))}
+const serialized=raw(parallelProject)
+const instructions=makePrompt({...initial,parallel:2},'plan')
+for(const word of ['owner','reviewer','batch','paths','每批最多 2 项','互不依赖','全部复核通过','单独一批'])
+  assert.ok(instructions.includes(word))
+const example=instructions.split('\n').find(line=>line.startsWith('{"items":'))
+assert.equal(parsePlan(example,2,trio,2)[0].batch,1)
+for(const kind of ['implement','review']){
+  const prompt=makePrompt(parallelProject,kind)
+  for(const word of ['第 1 批','src/page.js','test/page.spec.js','不增加实际权限','立即停止'])assert.ok(prompt.includes(word))
+  assert.ok(!prompt.includes('src/stats.js'))
+  assert.match(makePrompt({...parallelProject,current:3},kind),/第 2 批.*\n本项独占本批/)
+  const huge={...large,parallel:2,items:[{...one,paths:maxPaths,attempt:2,report:'文'.repeat(16000),review:'改'.repeat(1000)}]}
+  const long=makePrompt(huge,kind)
+  assert.ok(long.length<=11000)
+  for(const path of maxPaths)assert.ok(long.includes(path))
+  reject(()=>makePrompt({...parallelProject,items:[{...one,reviewer:undefined}]},kind))
+  reject(()=>makePrompt({...parallelProject,items:[{...one,paths:['../test']}]},kind))
+  reject(()=>makePrompt({...parallelProject,items:[one,{...two,paths:['src']}]},kind))
+}
+assert.equal(raw(parallelProject),serialized)
+const allBatches={...expanded,parallel:4,items:expanded.items.map((job,i)=>({...job,batch:Math.floor(i/4)+1,paths:['entry'+i]}))}
+const complete=makePrompt(allBatches,'summary')
+assert.ok(complete.length<=11000)
+for(const [i,row] of allBatches.items.entries())assert.ok(complete.includes('第 '+row.batch+' 批 · 第 '+(i+1)+' 项 · '+row.title))
+console.log('PASS: batch-aware plan, execution, repair, independent review and bounded summaries keep per-item write limits intact')

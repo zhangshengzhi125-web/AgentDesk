@@ -77,7 +77,11 @@
       <Button Name="Meeting" Content="多方讨论" Margin="0,0,4,0" FontWeight="SemiBold" Height="40" Foreground="#324DB9"/>
       <Button Name="Tasks" Content="任务与接单" Grid.Column="1" Margin="4,0,0,0" FontWeight="SemiBold" Height="40" Foreground="#324DB9"/>
      </Grid>
-     <Button Name="Standalone" Margin="0,8,0,0" Content="独立对话与旧记录" Height="38" FontWeight="SemiBold" Foreground="#324DB9"/>
+     <Grid Margin="0,8,0,0">
+      <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+      <Button Name="Projects" Content="项目协作" ToolTip="设置协调窗口、拆单及交叉复核" Margin="0,0,4,0" Height="38" FontWeight="SemiBold" Background="#E1F5F0" Foreground="#0C6855"/>
+      <Button Name="Standalone" Grid.Column="1" Margin="4,0,0,0" Content="独立对话与旧记录" Padding="3,7" FontSize="13" Height="38" FontWeight="SemiBold" Foreground="#324DB9"/>
+     </Grid>
     </StackPanel>
    </Grid>
   </Border>

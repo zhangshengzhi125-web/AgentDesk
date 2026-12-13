@@ -101,7 +101,20 @@
         </DockPanel>
       </Border>
       <Grid Grid.Row="1">
-        <StackPanel Name="Welcome" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0,6,0">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+        <Grid Name="HistoryBar" Visibility="Collapsed" Background="#F4F6FC">
+          <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+          <DockPanel Margin="26,4,20,4">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+              <Button Name="OlderPage" Content="较早一页" Foreground="{StaticResource Blue}"/>
+              <Button Name="NewerPage" Content="较新一页" Foreground="{StaticResource Blue}"/>
+              <Button Name="LatestPage" Content="回到最新" Foreground="{StaticResource Blue}"/>
+            </StackPanel>
+            <TextBlock Name="PageRange" FontSize="12" VerticalAlignment="Center" Foreground="{StaticResource Muted}" TextWrapping="Wrap"/>
+          </DockPanel>
+          <TextBlock Grid.Row="1" Name="PageHint" Margin="26,0,20,8" Foreground="#894610" FontSize="12" TextWrapping="Wrap"/>
+        </Grid>
+        <StackPanel Name="Welcome" Grid.Row="1" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="6,0,6,0">
           <Viewbox Width="182" Height="89" Margin="0,0,0,14">
             <Canvas Width="190" Height="94">
               <Ellipse Canvas.Left="46" Canvas.Top="1" Width="98" Height="89" Fill="#F2F5FF"/>
@@ -122,7 +135,7 @@
             <Button Name="Explain" Style="{StaticResource SoftAction}" Content="用例子讲清楚"/>
           </StackPanel>
         </StackPanel>
-        <ScrollViewer Name="Scroll" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed" Padding="26,0,24,0">
+        <ScrollViewer Name="Scroll" Grid.Row="1" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Visibility="Collapsed" Padding="26,0,24,0">
           <StackPanel Name="Transcript" Margin="0,18,0,18"/>
         </ScrollViewer>
       </Grid>

@@ -20,6 +20,8 @@ mkdirSync(home,{recursive:true})
 mkdirSync(env.CODEX_HOME,{recursive:true})
 mkdirSync(env.GROK_HOME,{recursive:true})
 const calledModels=[]
+let script
+const checkedStages=[]
 const model=createServer(async (req,res)=>{
   let input='';for await(const chunk of req)input+=chunk
   if(req.url.endsWith('/chat/completions'))calledModels.push(JSON.parse(input).model)
@@ -35,7 +37,16 @@ const model=createServer(async (req,res)=>{
     }
     res.end();return
   }
-  for (const [delta,finish_reason] of [[{role:'assistant',content:'窗口'},null],[{content:'同步成功'},null],[{},'stop']]) {
+  let answer='窗口同步成功'
+  if(script&&req.url.endsWith('/chat/completions')){
+    const [stage,reply]=script.shift()??['unexpected','【阻塞】未预期的请求']
+    const messages=JSON.parse(input).messages
+    const latest=JSON.stringify(messages.findLast(m=>m.role==='user'&&JSON.stringify(m.content).includes('【自动项目协作】'))?.content??'')
+    if(!latest.includes('【'+stage+'】'))console.log('Unexpected project messages',messages.map(m=>[m.role,JSON.stringify(m).includes('【'+stage+'】')]))
+    checkedStages.push(latest.includes('【'+stage+'】')?stage:'unmatched '+stage)
+    answer=typeof reply==='function'?await reply(latest):reply
+  }
+  for (const [delta,finish_reason] of [[{role:'assistant',content:answer.slice(0,2)},null],[{content:answer.slice(2)},null],[{},'stop']]) {
     res.write('data: '+JSON.stringify({id:'fixture',object:'chat.completion.chunk',model:'bridge-demo',created:1000,choices:[{index:0,delta,finish_reason}]})+'\n\n')
     await delay(120)
   }
@@ -224,7 +235,7 @@ async function checkMcp() {
       const finished=await notified(()=>call('meeting',{action:'status'}),v=>v.state!=='running')
       assert.equal(finished.count,4)
       assert.equal(new Set(finished.log.map(r=>r.messageId)).size,4)
-      assert.equal(finished.loadedVersion,'4.4.0')
+      assert.equal(finished.loadedVersion,'4.8.0')
       console.log('PASS: local monitor, two notifications, four unique statements, real DSH host, simulated Grok responder')
       const info=await call('read',{id:window_id})
       const task_id=randomUUID()
@@ -329,9 +340,17 @@ try {
     const tracked=calledModels.length
     const results=await Promise.all([call('send',{id,pin,text:'模型测试'}),call('send',{id:a.id,pin:{id:a.id,side:'dsh',route:before},text:'原路由并行'})])
     assert.ok(results.every(r=>r.ok),JSON.stringify(results))
-    await delay(1300)
-    const separated=(await call('read',{id})).messages
+    // Windows can defer starting a new session while WPF fixtures are closing.
+    // Wait for both replies instead of assuming a fixed execution time.
+    let separated=[]
+    for(let n=0;n<80;n++){
+      const [first,other]=await Promise.all([call('read',{id}),call('read',{id:a.id})])
+      separated=first.messages
+      if(!first.busy&&!other.busy&&[separated,other.messages].every(list=>list.some(m=>m.text==='窗口同步成功')))break
+      await delay(200)
+    }
     assert.deepEqual(new Set(calledModels.slice(tracked)),new Set(['bridge-alt','bridge-demo']))
+    assert.ok((await call('read',{id:a.id})).messages.some(m=>m.text==='窗口同步成功'))
     assert.ok(separated.some(m=>m.text==='窗口同步成功')&&!separated.some(m=>m.text.includes('原路由并行')))
     assert.equal((await call('list')).selected,prevSelection)
     const seats=['dsh','dsh2'],targets={dsh:a.id,dsh2:id}
@@ -346,6 +365,86 @@ try {
     assert.deepEqual(progress.log.map(m=>m.side),['dsh2','dsh','dsh','dsh2'])
     assert.deepEqual(calledModels.slice(-4),['bridge-alt','bridge-demo','bridge-demo','bridge-alt'])
     console.log('PASS: two concurrent routes and two rounds of separate DSH models with second session summarizing')
+    if(process.argv.includes('--project')){
+      script=[['拆分计划',JSON.stringify({items:[{title:'页码',task:'检查末页',owner:'a'}]})],
+        ['执行','已检查首页'],['交叉复核','{"decision":"rework","reason":"请补充末页"}'],
+        ['返工','已补测末页'],['交叉复核','{"decision":"pass","reason":"复验通过"}'],['项目总结','验收材料已齐备']]
+      const project=(action,extra={})=>call('project',{action,...extra})
+      const seat=(id,route)=>({side:'dsh',id,route})
+      const runProject=async(action,members,limit,parallel)=>{
+        const stages=script.map(r=>r[0])
+        checkedStages.length=0
+        const begin=await project(action,{confirmed:true,goal:'隔离分页复核',scope:'仅测试数据',criteria:'末页验证通过',
+          members,limit,retries:1,parallel})
+        assert.ok(begin.ok,begin.error)
+        const sock=net.createConnection('\\\\.\\pipe\\'+name,()=>sock.write(JSON.stringify({op:'subscribe',client:'desktop',owner:randomUUID()})+'\n'))
+        sock.setTimeout(35000,()=>sock.destroy(Error('project events timed out')))
+        let state
+        try{
+          for await(const line of createInterface({input:sock})){
+            state=await project('status')
+            if(!['waiting','running'].includes(state.state))break
+          }
+        }finally{sock.destroy();script=null}
+        assert.equal(state.state,'review',state.note)
+        assert.deepEqual(checkedStages,stages)
+        assert.equal(state.summary,'验收材料已齐备')
+        assert.equal((await project('accept',{id:begin.id,revision:state.revision})).state,'accepted')
+        return state
+      }
+      const members={lead:seat(same.id,route),a:seat(a.id,before),b:seat(id,route)}
+      assert.equal((await runProject('start',members,1)).items[0].attempt,2)
+      console.log('PASS: project across three isolated DSH sessions, one repair, peer review, summary and manual acceptance')
+      for(const key of 'cdefg'){
+        const slot=await work('create',{workspaceId,title:'隔离窗口 '+key,route})
+        assert.ok(slot.ok,slot.error)
+        members[key]=seat(slot.id,route)
+      }
+      const items=['ag','bf','ce','da'].map(([owner,reviewer])=>({
+        title:'页码'+owner,owner,reviewer,task:'检查末页 '+owner
+      }))
+      script=[['拆分计划',JSON.stringify({items})],...items.flatMap(({owner,reviewer})=>[
+        ['执行','完成检查 '+owner],['交叉复核',JSON.stringify({decision:'pass',reason:'复验通过 '+reviewer})]
+      ]),['项目总结','验收材料已齐备']]
+      const group=await runProject('startGroup',members,items.length)
+      assert.deepEqual(group.items.map(i=>i.owner+i.reviewer),['ag','bf','ce','da'])
+      for(const {owner,reviewer} of items){
+        const hasReply=async(key,value)=>(await call('read',{id:members[key].id})).messages.some(m=>m.role==='assistant'&&m.text===value)
+        assert.ok(await hasReply(owner,'完成检查 '+owner))
+        assert.ok(await hasReply(reviewer,JSON.stringify({decision:'pass',reason:'复验通过 '+reviewer})))
+      }
+      console.log('PASS: eight DSH sessions with four distinct tasks, verified replies in every assigned execution and review window')
+      // No model is allowed to reply until all four HTTP requests have arrived.
+      // The deadline turns a serial implementation into a deterministic failure.
+      const workload=items.map(item=>({...item,batch:1,paths:['src/module-'+item.owner+'.mjs']}))
+      const barrier=stage=>{
+        const pending=new Set(),gate=Promise.withResolvers()
+        let timer
+        return async prompt=>{
+          const job=workload.find(i=>prompt.includes(i.paths[0]))
+          if(!job||pending.has(job.owner))return '【阻塞】样例路径错误或重复'
+          if(!pending.size)timer=setTimeout(()=>gate.resolve(false),14000)
+          pending.add(job.owner)
+          if(pending.size===workload.length){clearTimeout(timer);gate.resolve(true)}
+          if(!await gate.promise)return '【阻塞】未同时收到四路请求'
+          const evidence='证据-'+job.owner
+          if(stage==='执行')return evidence
+          return prompt.includes(evidence)?JSON.stringify({decision:'pass',reason:'验证-'+job.reviewer}):'【阻塞】证据不匹配'
+        }
+      }
+      const writing=barrier('执行'),checking=barrier('交叉复核')
+      script=[['拆分计划',JSON.stringify({items:workload})],...items.map(()=>['执行',writing]),
+        ...items.map(()=>['交叉复核',checking]),['项目总结','验收材料已齐备']]
+      const concurrent=await runProject('startParallel',members,4,4)
+      assert.equal(concurrent.parallel,4)
+      assert.deepEqual(concurrent.active,[])
+      for(const job of concurrent.items){
+        assert.equal(job.report,'证据-'+job.owner)
+        assert.equal(job.review,'验证-'+job.reviewer)
+        assert.equal(job.state,'复核通过')
+      }
+      console.log('PASS: four overlapping DSH model requests for implementation AND review with matched paths and evidence')
+    }
     assert.ok(!(await work('set',{id,route:before,expected:before})).ok)
     const changed=await work('set',{id,route:before,expected:route})
     assert.ok(changed.ok,changed.error)

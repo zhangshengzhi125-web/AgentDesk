@@ -11,7 +11,7 @@ export class Changes {
     await once(this.events,'changed',{signal})
   }
 }
-export const build='4.4.0'
+export const build='4.8.0'
 export const instance=randomUUID()
 
 // A monitor sees public opaque delivery IDs only. Text and pairing codes stay on
@@ -20,11 +20,13 @@ export class Wake {
   constructor(){this.sinks=new Map();this.pending=new Map();this.updates=new Changes()}
   // A single live MCP request per original conversation. Nothing is queued for
   // a future client and no untrusted text is returned with a wake-up.
-  accepts(id,kind){
-    const scope=this.pending.get(id)?.scope
+  accepts(id,kind,project_id){
+    const waiter=this.pending.get(id)
+    if(waiter?.project_id!==project_id)return false
+    const scope=waiter?.scope
     return scope==='both'||scope===kind
   }
-  wait(id,scope,signal){
+  wait(id,scope,signal,project_id){
 
     signal.throwIfAborted()
     if(this.pending.has(id)||this.sinks.has(id))throw Error('duplicate')
@@ -37,14 +39,15 @@ export class Wake {
         resolve(result)
         this.updates.emit()
       }
-      this.pending.set(id,{scope,finish,close})
+      this.pending.set(id,{scope,finish,close,project_id})
       signal.addEventListener('abort',close,{once:true})
       this.updates.emit()
     })
   }
-  signal(id,kind,reference){
-    if(!this.accepts(id,kind))return false
+  signal(id,kind,reference,project_id){
+    if(!this.accepts(id,kind,project_id))return false
     const payload=kind==='discussion'?{meeting_id:reference,next:'attend'}:{task_id:reference,next:'claim'}
+    if(project_id)payload.project_id=project_id
     this.pending.get(id).finish({kind,...payload})
     return true
   }

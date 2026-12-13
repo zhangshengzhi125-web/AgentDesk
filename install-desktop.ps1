@@ -5,7 +5,7 @@ $source = Join-Path $PSScriptRoot 'plugins\agentdesk'
 $desktopProgram = Join-Path $PSScriptRoot 'desktop\AgentDesk.exe'
 if (!(Test-Path -LiteralPath $desktopProgram -PathType Leaf)) { throw 'Build the desktop first with .\build.ps1 -DesktopOnly.' }
 $apps = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'AgentDesk\desktop'
-$location = Join-Path $apps '4.4.0'
+$location = Join-Path $apps '4.8.0'
 New-Item -Path $location -ItemType Directory -Force | Out-Null
 foreach ($file in @('AgentDesk.exe','chat.patch.yml')) {
     $from = if ($file -eq 'AgentDesk.exe') { $desktopProgram } else { Join-Path $source $file }
@@ -28,7 +28,7 @@ if ((Test-Path -LiteralPath $linkPath) -and $link.TargetPath -ne $target -and $l
 }
 $link.TargetPath = $target
 $link.WorkingDirectory = $location
-$link.Description = 'AgentDesk 多方协作台 4.4.0 · 多窗口工作台与 Grok 会话查找'
+$link.Description = 'AgentDesk 多方协作台 4.8.0 · 分批并行开发与交叉复核'
 $link.IconLocation = "$target,0"
 $link.Arguments = ''
 $link.Save()

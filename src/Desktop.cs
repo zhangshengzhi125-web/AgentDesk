@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
@@ -26,8 +25,10 @@ namespace AgentDesk
         readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
         readonly Dictionary<string,string> drafts = new Dictionary<string,string>();
         readonly Func<string,string,string,CancellationToken,Reply> ask;
+        readonly ConversationStore history;
+        readonly Stack<int> newerPages = new Stack<int>();
         CancellationTokenSource waiting;
-        Conversation current;
+        Conversation current, archive;
         string versionStamp;
         string activeModel;
         bool ready, closed;
@@ -39,9 +40,10 @@ namespace AgentDesk
         string Key { get { return current == null ? "" : current.Id; } }
 
         public Desktop() : this(Conversations.Ask) { }
-        internal Desktop(Func<string,string,string,CancellationToken,Reply> ask)
+        internal Desktop(Func<string,string,string,CancellationToken,Reply> ask, ConversationStore history = null)
         {
             this.ask = ask;
+            this.history = history ?? Conversations.Store;
             var assembly = Assembly.GetExecutingAssembly();
             using (var source = assembly.GetManifestResourceStream("Window.xaml"))
                 Window = (Window)XamlReader.Load(source);
@@ -70,6 +72,9 @@ namespace AgentDesk
             Action("CopyId").Click += (s,e) => Copy(Key, Label("CopyLabel"), "复制编号");
             Action("Check").Click += (s,e) => { Check(); Refresh(true); };
             Action("Forget").Click += (s,e) => Forget();
+            Action("OlderPage").Click += (s,e) => Browse(-1);
+            Action("NewerPage").Click += (s,e) => Browse(1);
+            Action("LatestPage").Click += (s,e) => Browse(0);
             Action("Idea").Click += (s,e) => Suggest("请帮我把下面的想法整理成目标、难点和第一步。\n\n");
             Action("Review").Click += (s,e) => Suggest("请找出这个方案最容易忽略的三个问题，并分别给出改进建议。\n\n");
             Action("Explain").Click += (s,e) => Suggest("请用一个日常生活中的例子，解释这个概念。\n\n");
@@ -122,15 +127,35 @@ namespace AgentDesk
             UpdateSend();
         }
 
-        static string Title(Conversation c)
+        void Latest()
         {
-            string prompt = Regex.Replace(c.Turns[0].Prompt.Trim(), @"\s+", " ");
-            if (prompt.Length <= 48) return prompt;
-            return prompt.Substring(0, Char.IsHighSurrogate(prompt[47]) ? 47 : 48) + "…";
+            archive = null;
+            newerPages.Clear();
+        }
+        void Browse(int direction)
+        {
+            if (current == null || waiting != null) return;
+            try
+            {
+                if (direction == 0 || (direction > 0 && newerPages.Count == 0)) Latest();
+                else
+                {
+                    int end = direction < 0 ? (archive ?? current).PreviousEnd : newerPages.Peek();
+                    if (end == 0) return;
+                    var page = history.Read(Key, end);
+                    if (page.Unavailable != current.Unavailable) throw new BridgeException("历史分页的轮次不连续。");
+                    if (direction > 0) newerPages.Pop();
+                    else if (archive != null) newerPages.Push(archive.Count);
+                    archive = page;
+                }
+                Paint();
+                if (direction > 0 && archive != null) scroll.ScrollToTop();
+            }
+            catch (Exception ex) { ShowNotice(Harness.SafeError(ex)); }
         }
         void UpdateHeader()
         {
-            Label("ChatTitle").Text = current == null ? "新对话" : Title(current);
+            Label("ChatTitle").Text = current == null ? "新对话" : current.Caption();
             Label("Model").Text = (current == null ? activeModel : current.Model) + "   ·   只读对话";
             Find<StackPanel>("ChatActions").Visibility = current == null ? Visibility.Collapsed : Visibility.Visible;
         }
@@ -145,11 +170,12 @@ namespace AgentDesk
             send.Background = Ink(busy ? "#B5454B" : "#3B54CE");
             draft.IsReadOnly = busy;
             Action("NewChat").IsEnabled = Action("Check").IsEnabled = Action("Forget").IsEnabled = list.IsEnabled = !busy;
+            Find<Grid>("HistoryBar").IsEnabled = !busy;
         }
         void Forget()
         {
             if (current == null || waiting != null) return;
-            if (MessageBox.Show(Window, "移除后，协作台将不能再接续此会话。DSH 自己保存的原会话仍然保留。", "移除本地副本？",
+            if (MessageBox.Show(Window, "移除此会话的所有本地分页后，协作台将不能再接续此会话。DSH 自己保存的原会话仍然保留。", "移除本地副本？",
                 MessageBoxButton.YesNo, MessageBoxImage.Question, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             try { Conversations.Forget(Key); drafts.Remove(Key); draft.Clear(); Select(null); }
             catch (Exception ex) { ShowNotice(Harness.SafeError(ex)); }
@@ -159,6 +185,7 @@ namespace AgentDesk
             if (waiting != null) return;
             if (draft.Text.Length > 0) drafts[Key] = draft.Text;
             else drafts.Remove(Key);
+            Latest();
             current = value;
             draft.Text = drafts.ContainsKey(Key) ? drafts[Key] : "";
             draft.CaretIndex = draft.Text.Length;
@@ -171,21 +198,26 @@ namespace AgentDesk
         {
             try
             {
-                string[] ids = Conversations.Recent(80);
-                string next = String.Join(",", ids.Select(id => id + File.GetLastWriteTimeUtc(Path.Combine(Conversations.Folder, id + ".bin")).Ticks));
+                string[] ids = history.Recent(80);
+                string next = String.Join(",", ids.Select(id => id + File.GetLastWriteTimeUtc(Path.Combine(history.Folder, id + ".bin")).Ticks));
                 if (!force && next == versionStamp) return;
                 bool external = versionStamp != null && next != versionStamp && !force;
                 versionStamp = next;
                 var recent = new List<Conversation>();
                 foreach (string id in ids)
                 {
-                    try { recent.Add(Conversations.Read(id)); }
+                    try { recent.Add(history.Read(id)); }
                     catch (BridgeException) { }
                     catch (IOException) { versionStamp = null; }
                 }
                 var updated = recent.FirstOrDefault(c => c.Id == Key);
                 if (updated != null && current.Updated != updated.Updated)
-                { current = updated; Paint(); }
+                {
+                    if (archive != null && current.PreviousEnd != updated.PreviousEnd) Latest();
+                    current = updated;
+                    if (archive == null) Paint();
+                    else HistoryBar();
+                }
                 if (external && current == null && draft.Text.Length == 0 && recent.Count > 0 && recent[0].Turns.Last().Source == "Codex")
                 { current = recent[0]; Paint(); }
                 Recent(recent);
@@ -200,14 +232,14 @@ namespace AgentDesk
                 bool selected = Key == chat.Id;
                 var panel = new StackPanel();
                 var latest = chat.Turns.Last();
-                panel.Children.Add(new TextBlock { Text = Title(chat), FontSize = 13.5, FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+                panel.Children.Add(new TextBlock { Text = chat.Caption(), FontSize = 13.5, FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
                     TextTrimming = TextTrimming.CharacterEllipsis, Foreground = Ink(selected ? "#284BC2" : "#273551") });
                 var date = DateTimeOffset.Parse(chat.Updated).LocalDateTime;
                 panel.Children.Add(new TextBlock { Text = (date.Date == DateTime.Today ? date.ToString("HH:mm") : date.ToString("MM/dd")) +
                     "   ·   " + chat.Count + " 轮   ·   " + latest.Source, Foreground = Ink("#73809A"), FontSize = 11.5, Margin = new Thickness(0,4,0,0) });
                 var item = new Button { Content = panel, HorizontalContentAlignment = HorizontalAlignment.Stretch,
                     Background = selected ? Ink("#E3E9FF") : Brushes.Transparent, Margin = new Thickness(0,0,0,3), Padding = new Thickness(10,10,10,10) };
-                item.Click += (s,e) => { try { Select(Conversations.Read(chat.Id)); } catch (Exception ex) { ShowNotice(Harness.SafeError(ex)); } };
+                item.Click += (s,e) => { try { Select(history.Read(chat.Id)); } catch (Exception ex) { ShowNotice(Harness.SafeError(ex)); } };
                 list.Children.Add(item);
             }
             Label("NoRecent").Visibility = list.Children.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -243,19 +275,31 @@ namespace AgentDesk
             area.Children.Add(bubble);
             transcript.Children.Add(area);
         }
+        void HistoryBar()
+        {
+            var page = archive ?? current;
+            bool show = page != null && (page.PreviousEnd > 0 || archive != null || page.Unavailable > 0);
+            Find<Grid>("HistoryBar").Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+            if (!show) return;
+            Label("PageRange").Text = "第 " + (page.Count - page.Turns.Count + 1) + "–" + page.Count + " 轮，共 " + current.Count + " 轮";
+            Label("PageHint").Text = (archive == null ? "" : "查看历史中，发送会接续最新一轮。") +
+                (page.Unavailable > 0 ? "旧版未保留前 " + page.Unavailable + " 轮，本地副本无法恢复。" : "");
+            Label("PageHint").Visibility = Label("PageHint").Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            Action("OlderPage").IsEnabled = page.PreviousEnd > 0;
+            Action("NewerPage").IsEnabled = Action("LatestPage").IsEnabled = archive != null;
+        }
         internal void Paint(Conversation preview = null, string pending = null)
         {
-            if (preview != null) current = preview;
+            if (preview != null) { Latest(); current = preview; }
             UpdateHeader();
+            HistoryBar();
             bool empty = current == null && pending == null;
             Find<StackPanel>("Welcome").Visibility = empty ? Visibility.Visible : Visibility.Collapsed;
             scroll.Visibility = empty ? Visibility.Collapsed : Visibility.Visible;
             transcript.Children.Clear();
             if (current != null)
             {
-                if (current.Count > current.Turns.Count)
-                    transcript.Children.Add(new TextBlock { Text = "本机显示最近 " + current.Turns.Count + " 轮", FontSize = 12, Foreground = Ink("#687692") });
-                foreach (var turn in current.Turns)
+                foreach (var turn in (archive ?? current).Turns)
                 {
                     string time = DateTimeOffset.Parse(turn.Time).LocalDateTime.ToString("HH:mm");
                     Bubble(turn.Source, turn.Prompt, time, true);
@@ -276,6 +320,7 @@ namespace AgentDesk
             var token = waiting.Token;
             drafts.Remove(Key);
             draft.Clear();
+            Latest();
             UpdateSend();
             Paint(null,prompt);
             var dispatcher = Window.Dispatcher;
@@ -292,7 +337,7 @@ namespace AgentDesk
             {
                 var reply = result.GetAwaiter().GetResult();
                 if (closed) return;
-                if (reply.Saved) current = Conversations.Read(reply.Id);
+                if (reply.Saved) current = history.Read(reply.Id);
                 else
                 {
                     string time = DateTimeOffset.UtcNow.ToString("o");

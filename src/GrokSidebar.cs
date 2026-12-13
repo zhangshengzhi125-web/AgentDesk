@@ -12,7 +12,7 @@ namespace AgentDesk
     // address. Pairing, reading and sending still require a real registered ID.
     internal sealed class GrokSidebar
     {
-        internal const string Build="4.4.0";
+        internal const string Build="4.8.0";
         internal readonly List<WindowRow> Items=new List<WindowRow>();
         internal string Hint;
         internal GrokSidebar(string hint=""){Hint=hint;}
