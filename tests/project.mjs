@@ -646,6 +646,672 @@ await scenario('One allowed repair does not silently authorize a second repair',
   counts(5)
 })
 
+// Recovery uses the observed revision and only the original task number.
+// The plan, target and granted scope are never reconstructed by the caller.
+const recovery=(s,index,extra=1)=>({id:s.id,revision:s.revision,index,extra,confirmed:true})
+const advance=(s,index)=>({id:s.id,revision:s.revision,index,confirmed:true,confirmIndependent:true})
+const linked=(...rows)=>JSON.stringify({items:rows.map(([owner,reviewer,dependsOn,batch],i)=>({
+  title:'Linked '+(i+1),task:'Evidence for item '+(i+1),owner,reviewer,dependsOn,
+  paths:batch?['tests/item-'+(i+1)+'.js']:[],...(batch&&{batch})
+}))})
+
+await scenario('Only the desktop can opt into dependency-aware work within the approved capacity',async({
+  options,project,status,counts
+})=>{
+  assert.equal((await good(project('options'))).supportsRecovery,true)
+  const config={...options,parallel:1,independent:true}
+  for(const actor of ['Codex','Grok','DSH 助手','DSH'])await denied(project('startIndependent',config,actor))
+  for(const bad of [{confirmed:false},{independent:false},{parallel:0},{parallel:1.5},{parallel:3},{parallel:2,limit:1}]){
+    await denied(project('startIndependent',{...config,...bad}))
+  }
+  assert.equal((await status()).state,'idle')
+  counts(0)
+})
+
+await scenario('Exhausted repair requires a fresh desktop grant and racing requests can dispatch only once',async({
+  start,project,reply,receive,state,status,counts,delivered
+})=>{
+  await start({retries:1})
+  await reply('lead',plan('a','b','a'))
+  await reply('a','Retain already approved evidence')
+  await reply('b',review())
+  await reply('b','Original evidence')
+  await reply('a',review('rework','Missing check one'))
+  await reply('b','Second attempt')
+  await reply('a',review('rework','Missing check two'))
+  const halted=await state('blocked')
+  assert.deepEqual(halted.items.map(x=>x.state),['复核通过','未通过','待执行'])
+  assert.deepEqual(halted.recovery.retry,[2])
+  const request={...recovery(halted,2),note:'Retain all existing limits and fix the second check'}
+  for(const actor of ['Codex','Grok','DSH','DSH 助手'])await denied(project('recover',request,actor))
+  for(const bad of [
+    {id:randomUUID()},{revision:halted.revision-1},{revision:undefined},{confirmed:false},
+    {index:1},{index:3},{index:0},{index:'2'},{extra:0},{extra:-1},{extra:4},{extra:1.5},
+    {extra:'1'},{note:'x'.repeat(501)},{owner:'a'},{scope:'extended'},{members:halted.members},{leadAuto:true}
+  ])await denied(project('recover',{...request,...bad}))
+  assert.equal((await status()).revision,halted.revision)
+  counts(7)
+  const results=await Promise.all([project('recover',request),project('recover',request)])
+  assert.deepEqual(results.map(r=>r.ok).sort(),[false,true])
+  const repair=await receive('b')
+  assert.ok(repair.text.includes('Missing check two')&&repair.text.includes(request.note))
+  assert.ok(repair.text.includes('Implement item 2'))
+  await denied(project('recover',request))
+  counts(8)
+  repair.reply('Third attempt')
+  assert.ok((await reply('a',review())).includes('Third attempt'))
+  assert.ok((await reply('a','Last output')).includes('Implement item 3'))
+  await reply('b',review())
+  const summary=await reply('lead','Completed once')
+  assert.ok(summary.includes('Retain already approved evidence')&&summary.includes('Third attempt'))
+  const final=await state('review')
+  assert.deepEqual(final.items.map(x=>x.attempt),[1,3,1])
+  assert.deepEqual(final.items[0],halted.items[0])
+  const item=final.items[1]
+  assert.equal(item.extraRetries,1)
+  assert.equal(item.report,'Third attempt')
+  assert.ok(item.history.some(x=>x.attempt===2&&x.report==='Second attempt'&&x.review==='Missing check two'))
+  await denied(project('recover',request))
+  assert.equal(delivered.length,12)
+  counts(12)
+})
+
+await scenario('Additional attempts are cumulative on the selected item and never fund another item',async({
+  start,project,reply,state,counts
+})=>{
+  await start({retries:0})
+  await reply('lead',plan('a','b'))
+  for(let n=1;n<=4;n++){
+    await reply('a','Draft '+n)
+    await reply('b',n===4?review():review('rework','Needs another repair '+n))
+    if(n===1||n===3){
+      const held=await state('blocked')
+      assert.equal(held.items[0].attempt,n)
+      assert.equal(held.items[0].extraRetries??0,n-1)
+      await good(project('recover',recovery(held,1,n===1?2:1)))
+    }
+  }
+  await reply('b','Other draft')
+  await reply('a',review('rework','Other item requires its own budget'))
+  const last=await state('blocked')
+  assert.equal(last.retries,0)
+  assert.deepEqual(last.items.map(x=>x.attempt),[4,1])
+  assert.deepEqual(last.items.map(x=>x.extraRetries??0),[3,0])
+  assert.deepEqual(last.recovery.retry,[2])
+  await denied(project('recover',recovery(last,2,0)))
+  counts(11)
+})
+
+await scenario('Legacy manual advance requires independent confirmation, processes one item and keeps prior passes',async({
+  start,project,reply,state,status,counts
+})=>{
+  await start({limit:4,retries:1})
+  await reply('lead',plan('b','a','b','a'))
+  await reply('b','Insufficient evidence')
+  await reply('a',review('blocked','Source reference missing'))
+  const held=await state('blocked')
+  assert.equal(held.items[0].state,'未通过')
+  assert.ok(held.recovery.advance.includes(3))
+  const request=advance(held,3)
+  await denied(project('advance',request,'Codex'))
+  for(const bad of [{index:1},{revision:held.revision-1},{confirmed:false},{confirmIndependent:false},{extra:1}]){
+    await denied(project('advance',{...request,...bad}))
+  }
+  const results=await Promise.all([project('advance',request),project('advance',request)])
+  assert.deepEqual(results.map(r=>r.ok).sort(),[false,true])
+  assert.ok((await reply('b','Independent proof')).includes('Implement item 3'))
+  await reply('a',review())
+  const next=await state('blocked')
+  assert.deepEqual(next.items.map(x=>x.attempt),[1,0,1,0])
+  assert.equal(next.summary,'')
+  assert.deepEqual(next.recovery.retry,[1])
+  assert.ok(!next.recovery.advance.includes(3))
+  await denied(project('advance',request))
+  await denied(project('advance',advance(next,3)))
+  await denied(project('recover',recovery(held,1,0)))
+  assert.equal((await status()).revision,next.revision)
+  counts(5)
+  // A user may spend a remaining repair without granting an extra one.
+  await good(project('recover',recovery(next,1,0)))
+  assert.ok((await reply('b','Updated source')).includes('Source reference missing'))
+  await reply('a',review())
+  for(const index of [2,4]){
+    assert.ok((await reply('a','Complete '+index)).includes('Implement item '+index))
+    await reply('b',review())
+  }
+  const summary=await reply('lead','Done')
+  assert.ok(summary.includes('Independent proof'))
+  const final=await state('review')
+  assert.deepEqual(final.items.map(x=>x.attempt),[2,1,1,1])
+  assert.equal(final.items[0].extraRetries??0,0)
+  assert.deepEqual(final.items[2],next.items[2])
+  counts(12)
+})
+
+await scenario('Stop and revoke invalidates both actions even using the final revision',async({
+  start,project,reply,state,counts
+})=>{
+  const {id}=await start({retries:0})
+  await reply('lead',plan('b','a'))
+  await reply('b','Draft')
+  await reply('a',review('rework','Missing evidence'))
+  const held=await state('blocked')
+  assert.deepEqual(held.recovery.retry,[1])
+  const stopped=await good(project('stop',{id}))
+  for(const snapshot of [held,stopped]){
+    await denied(project('recover',recovery(snapshot,1)))
+    await denied(project('advance',advance(snapshot,2)))
+  }
+  counts(3)
+})
+
+await scenario('An independent chain keeps dependent descendants parked until their own prerequisites pass',async({
+  options,project,reply,state,counts
+})=>{
+  await good(project('startIndependent',{...options,independent:true,limit:5,retries:0,parallel:1}))
+  const prompt=await reply('lead',linked(['a','b',[]],['b','a',[1]],['a','b',[2]],['b','a',[3]],['a','b',[1]]))
+  assert.ok(prompt.includes('dependsOn'))
+  await reply('a','Accepted root')
+  await reply('b',review())
+  await reply('b','Missing reference')
+  await reply('a',review('rework','Provide a reference'))
+  assert.ok((await reply('a','Unrelated branch')).includes('Evidence for item 5'))
+  await reply('b',review())
+  const halted=await state('blocked')
+  assert.equal(halted.items[1].state,'已挂起')
+  assert.deepEqual(halted.items.map(x=>x.attempt),[1,1,0,0,1])
+  assert.deepEqual(halted.recovery.retry,[2])
+  assert.equal(halted.summary,'')
+  for(const n of [3,4]){
+    assert.ok(!halted.recovery.advance.includes(n))
+    await denied(project('advance',advance(halted,n)))
+    await denied(project('recover',recovery(halted,n)))
+  }
+  counts(7)
+  await good(project('recover',recovery(halted,2)))
+  for(const [index,owner,reviewer] of [[2,'b','a'],[3,'a','b'],[4,'b','a']]){
+    assert.ok((await reply(owner,'Now complete '+index)).includes('Evidence for item '+index))
+    await reply(reviewer,review())
+  }
+  const summary=await reply('lead','All branches reconciled')
+  assert.ok(summary.includes('Accepted root')&&summary.includes('Unrelated branch'))
+  const done=await state('review')
+  assert.deepEqual(done.items.map(x=>x.attempt),[1,2,1,1,1])
+  assert.ok(done.items.every(x=>x.state==='复核通过'))
+  counts(14)
+})
+
+await scenario('A held review in a parallel batch does not cancel its sibling or release a blocked dependency',async({
+  options,project,team,reply,state,simultaneous,delivered,counts
+})=>{
+  await good(project('startIndependent',{...options,independent:true,members:team,limit:4,parallel:2}))
+  await reply('lead',linked(['a','c',[],1],['b','d',[],1],['a','c',[1],2],['b','d',[2],2]))
+  const writes=await simultaneous('ab')
+  writes.a.reply('Draft A')
+  writes.b.reply('Draft B')
+  const reviews=await simultaneous('cd')
+  reviews.c.reply(review('blocked','Item 1 needs a source'))
+  await turn()
+  assert.equal(delivered.length,5,'wait for peer evidence before choosing the next batch')
+  reviews.d.reply(review())
+  assert.ok((await reply('b','Sibling output')).includes('Evidence for item 4'))
+  await reply('d',review())
+  const held=await state('blocked')
+  assert.equal(held.items[0].state,'已挂起')
+  assert.deepEqual(held.items.map(x=>x.attempt),[1,1,0,1])
+  assert.deepEqual(held.recovery.retry,[1])
+  assert.deepEqual(held.active,[])
+  counts(7)
+  await good(project('recover',recovery(held,1,0)))
+  assert.ok((await reply('a','Updated A')).includes('Item 1 needs a source'))
+  await reply('c',review())
+  assert.ok((await reply('a','Released output')).includes('Evidence for item 3'))
+  await reply('c',review())
+  await reply('lead','All verified')
+  const result=await state('review')
+  assert.deepEqual(result.items.map(x=>x.attempt),[2,1,1,1])
+  counts(12)
+})
+
+await scenario('Normal mode collects an already-sent peer review before blocking and never repeats that sibling',async({
+  parallel,team,project,reply,simultaneous,status,state,counts
+})=>{
+  await parallel({members:team})
+  await reply('lead',batches('ac','bd',['a','c',2,['SRC/Item-1.js']]))
+  const writes=await simultaneous('ab')
+  writes.a.reply('Incomplete A')
+  writes.b.reply('Complete B')
+  const peers=await simultaneous('cd')
+  peers.c.reply(review('blocked','No proof for A'))
+  await turn()
+  const pending=await status()
+  await denied(project('recover',recovery(pending,1)))
+  peers.d.reply(review('pass','B accepted'))
+  const held=await state('blocked')
+  assert.deepEqual(held.items.map(x=>x.state),['未通过','复核通过','待执行'])
+  assert.equal(held.items[1].review,'B accepted')
+  // Legacy declarations still expose a known file overlap across batches.
+  assert.ok(!held.recovery.advance.includes(3))
+  await denied(project('advance',advance(held,3)))
+  counts(5)
+  await good(project('recover',recovery(held,1,0)))
+  await reply('a','Fixed A')
+  await reply('c',review())
+  assert.ok((await reply('a','Third output')).includes('Build fixture 3'))
+  await reply('c',review())
+  await reply('lead','All three checked')
+  const result=await state('review')
+  assert.deepEqual(result.items.map(x=>x.attempt),[2,1,1])
+  assert.deepEqual(result.items[1],held.items[1])
+  counts(10)
+})
+
+await scenario('With two held branches, recovery repairs only the selected item and releases its own descendants',async({
+  options,project,reply,state,counts
+})=>{
+  await good(project('startIndependent',{...options,limit:4,independent:true,parallel:1}))
+  await reply('lead',linked(['a','b',[]],['b','a',[]],['a','b',[1]],['b','a',[2]]))
+  await reply('a','Draft one')
+  await reply('b',review('blocked','No evidence one'))
+  await reply('b','Draft two')
+  await reply('a',review('blocked','No evidence two'))
+  const first=await state('blocked')
+  assert.deepEqual(first.recovery.retry,[1,2])
+  await good(project('recover',recovery(first,2,0)))
+  assert.ok((await reply('b','Fixed two')).includes('No evidence two'))
+  await reply('a',review())
+  assert.ok((await reply('b','Branch two')).includes('Evidence for item 4'))
+  await reply('a',review())
+  const second=await state('blocked')
+  assert.deepEqual(second.items.map(x=>x.attempt),[1,2,0,1])
+  assert.deepEqual(second.recovery.retry,[1])
+  assert.equal(second.summary,'')
+  await denied(project('accept',{id:second.id,revision:second.revision}))
+  await good(project('recover',recovery(second,1,0)))
+  assert.ok((await reply('a','Fixed one')).includes('No evidence one'))
+  await reply('b',review())
+  assert.ok((await reply('a','Branch one')).includes('Evidence for item 3'))
+  await reply('b',review())
+  await reply('lead','Both fixed')
+  const done=await state('review')
+  assert.deepEqual(done.items.map(x=>x.attempt),[2,2,1,1])
+  counts(14)
+})
+
+for(const [name,response,reason] of [
+  ['explicit safety stop','【阻塞】Scope withdrawn'],
+  ['safety stop in a structured reply',review('blocked','【阻塞】Approval missing')],
+  ['invalid receipt','Unrecognized decision'],
+  ['failed review transport',review(),'error']
+]){
+  await scenario('Independent scheduling cannot bypass '+name,async({options,project,reply,state,counts})=>{
+    await good(project('startIndependent',{...options,independent:true,parallel:1}))
+    await reply('lead',linked(['a','b',[]],['b','a',[]]))
+    await reply('a','Draft')
+    await reply('b',response,reason)
+    const halted=await state('blocked')
+    assert.equal(halted.items[1].attempt,0)
+    assert.equal(halted.summary,'')
+    await denied(project('recover',recovery(halted,1)))
+    await denied(project('advance',advance(halted,2)))
+    counts(3)
+  })
+}
+
+await scenario('An unconfirmed receipt on another branch disables recovery of a previously held item',async({
+  project,options,reply,state,counts
+})=>{
+  await good(project('startIndependent',{...options,independent:true,parallel:1}))
+  await reply('lead',linked(['a','b',[]],['b','a',[]],['a','b',[]]))
+  await reply('a','Incomplete evidence')
+  await reply('b',review('blocked','Missing report'))
+  await reply('b','Unconfirmed response','error')
+  const halted=await state('blocked')
+  assert.equal(halted.items[0].state,'已挂起')
+  assert.equal(halted.items[2].attempt,0)
+  assert.deepEqual(halted.recovery?.retry??[],[])
+  assert.deepEqual(halted.recovery?.advance??[],[])
+  await denied(project('recover',recovery(halted,1)))
+  await denied(project('advance',advance(halted,3)))
+  counts(4)
+})
+
+await scenario('A recovered Codex owner must rejoin the correct project with the original scope and a fresh receipt',async({
+  options,project,start,seats,codex,arm,remote,reply,state,counts,bridge
+})=>{
+  const {id}=await start({retries:0,members:{...seats,a:{...codex,development_scope}}})
+  await reply('lead',plan('a'))
+  const worker=(event,action,extra={})=>remote(codex,{op:'worker',action,developer:true,
+    project_id:event.project_id,task_id:event.task_id,...extra})
+  const first=await good(arm(codex,id,{development_scope}))
+  const draft=await good(worker(first,'claim'))
+  await good(worker(first,'complete',{ticket:draft.ticket,message:'Unconfirmed change'}))
+  const idle=arm(codex,id,{development_scope})
+  await reply('b',review('rework','Repeat fixture check'))
+  const held=await state('blocked')
+  assert.equal((await good(idle)).next,'stop')
+  const fresh=await good(project('recover',recovery(held,1)))
+  assert.equal(fresh.members.a.id,codex.id)
+  assert.equal(fresh.members.a.development_scope,development_scope)
+  assert.equal(fresh.scope,options.scope)
+  await state('waiting')
+  assert.equal(bridge.wake.pending.size,0)
+  counts(3)
+  await denied(arm(codex,fresh.id,{development_scope:'a different scope'}))
+  const second=await good(arm(codex,fresh.id,{development_scope}))
+  assert.equal(second.next,'claim')
+  assert.equal(second.project_id,fresh.id)
+  assert.notEqual(first.task_id,second.task_id)
+  const task=await good(worker(second,'claim'))
+  assert.equal(task.next,'execute')
+  assert.equal(task.development_scope,development_scope)
+  assert.equal(task.scope,options.scope)
+  assert.ok(task.task.includes('Repeat fixture check'))
+  await denied(worker(second,'complete',{ticket:draft.ticket,message:'Wrong receipt'}))
+  await denied(worker(first,'complete',{ticket:draft.ticket,message:'Replayed receipt'}))
+  await good(worker(second,'complete',{ticket:task.ticket,message:'New evidence'}))
+  assert.ok((await reply('b',review())).includes('New evidence'))
+  await reply('lead','Original approvals preserved')
+  assert.equal((await state('review')).items[0].attempt,2)
+  counts(6)
+})
+
+await scenario('Stopping a recovered item prevents a late execution result from triggering another review',async({
+  project,start,receive,reply,state,status,counts
+})=>{
+  await start({retries:0})
+  await reply('lead',plan('a','b'))
+  await reply('a','Initial result')
+  await reply('b',review('rework','Verification incomplete'))
+  const held=await state('blocked')
+  const next=await good(project('recover',recovery(held,1)))
+  const attempt=await receive('a')
+  await good(project('stop',{id:next.id}))
+  attempt.reply('Late result')
+  await turn()
+  const stopped=await status()
+  assert.equal(stopped.state,'stopped')
+  assert.notEqual(stopped.items[0].report,'Late result')
+  assert.equal(stopped.items[1].attempt,0)
+  await denied(project('recover',recovery(stopped,1)))
+  counts(4)
+})
+
+const managed=(project,options,extra={})=>good(project('startManaged',{...options,parallel:1,leadAuto:true,...extra}))
+const decision=(decision,extra,reason)=>JSON.stringify({decision,extra,reason})
+const coordinate=(s,index)=>({id:s.id,revision:s.revision,index,confirmed:true})
+
+await scenario('Giving the coordinator a say requires explicit desktop approval',async({
+  options,project,status,counts
+})=>{
+  const request={...options,parallel:1,independent:false,leadAuto:true}
+  for(const actor of ['DSH','DSH 助手','Codex','Grok'])await denied(project('startManaged',request,actor))
+  for(const bad of [{leadAuto:false},{leadAuto:undefined},{leadAuto:'true'},{independent:true},{confirmed:false}]){
+    await denied(project('startManaged',{...request,...bad}))
+  }
+  assert.equal((await status()).state,'idle')
+  counts(0)
+})
+
+await scenario('The coordinator spends initial repairs first and grants more only to the original owner and reviewer',async({
+  options,project,reply,state,counts
+})=>{
+  await managed(project,options,{independent:false,retries:1})
+  await reply('lead',plan('a','b'))
+  await reply('a','Draft number 1')
+  await reply('b',review('rework','Evidence gap 1'))
+  const first=await reply('lead',decision('rework',0,'Attach the fixture log'))
+  for(const text of ['【协调介入】','Draft number 1','Evidence gap 1',options.scope])assert.ok(first.includes(text))
+  const repair=await reply('a','Draft number 2')
+  assert.ok(repair.includes('Attach the fixture log')&&repair.includes('Evidence gap 1'))
+  await reply('b',review('blocked','Evidence gap 2'))
+  const second=await reply('lead',decision('add',2,'Record the actual output'))
+  for(const text of ['【协调介入】','Draft number 2','Evidence gap 2'])assert.ok(second.includes(text))
+  const extra=await reply('a','Accepted evidence')
+  assert.ok(extra.includes('Record the actual output')&&extra.includes('Implement item 1'))
+  await reply('b',review())
+  await reply('b','Second item')
+  await reply('a',review())
+  await reply('lead','All checked')
+  const done=await state('review')
+  assert.equal(done.retries,1)
+  assert.deepEqual(done.items.map(x=>x.attempt),[3,1])
+  assert.deepEqual(done.items.map(x=>x.extraRetries??0),[2,0])
+  assert.deepEqual(done.items[0].history,[
+    {attempt:1,report:'Draft number 1',review:'Evidence gap 1'},
+    {attempt:2,report:'Draft number 2',review:'Evidence gap 2'}
+  ])
+  assert.deepEqual(done.items[0].coordination,[
+    {attempt:1,decision:'rework',extra:0,reason:'Attach the fixture log'},
+    {attempt:2,decision:'add',extra:2,reason:'Record the actual output'}
+  ])
+  counts(12)
+})
+
+await scenario('A coordinator hold leaves independent work available and dependencies blocked',async({
+  options,project,reply,state,counts
+})=>{
+  await good(project('startIndependent',{...options,independent:true,leadAuto:true,parallel:1}))
+  await reply('lead',linked(['a','b',[]],['b','a',[1]],['a','b',[]]))
+  await reply('a','Draft')
+  await reply('b',review('blocked','Awaiting fixture evidence'))
+  assert.ok((await reply('lead',decision('hold',0,'Need evidence first'))).includes('【协调介入】'))
+  assert.ok((await reply('a','Other result')).includes('Evidence for item 3'))
+  await reply('b',review())
+  const held=await state('blocked')
+  assert.deepEqual(held.items.map(x=>x.attempt),[1,0,1])
+  assert.equal(held.items[0].state,'已挂起')
+  assert.equal(held.items[0].coordination[0].decision,'hold')
+  assert.deepEqual(held.recovery.retry,[1])
+  assert.equal(held.summary,'')
+  await denied(project('coordinate',coordinate(held,2)))
+  counts(6)
+})
+
+await scenario('Identical reports and reviews prevent a coordinator from authorizing an endless repair cycle',async({
+  project,options,reply,state,counts
+})=>{
+  await managed(project,options,{retries:0})
+  await reply('lead',plan('b'))
+  for(let i=0;i<2;i++){
+    await reply('b','No new output')
+    await reply('a',review('rework','Still missing proof'))
+    if(i===0)await reply('lead',decision('add',1,'Add evidence'))
+  }
+  const held=await state('blocked')
+  assert.equal(held.items[0].attempt,2)
+  assert.equal(held.items[0].coordination.length,1)
+  assert.deepEqual(held.recovery.retry,[1])
+  assert.equal(held.summary,'')
+  counts(6)
+})
+
+for(const [name,retries,response] of [
+  ['approve its own plan',0,decision('pass',0,'Skip the review')],
+  ['change the assigned owner',0,JSON.stringify({decision:'add',extra:1,reason:'Reassign',owner:'b'})],
+  ['grant excessive repairs',0,decision('add',4,'Too many attempts')],
+  ['rework without a remaining repair',0,decision('rework',0,'Try again')],
+  ['add while repairs remain',1,decision('add',1,'Keep a reserve')],
+  ['grant repairs in a hold',0,decision('hold',1,'Deferred')]
+]){
+  await scenario('A coordinator cannot '+name,async({project,options,reply,state,counts})=>{
+    await managed(project,options,{retries})
+    await reply('lead',plan('a'))
+    await reply('a','Initial report')
+    await reply('b',review('rework','Need evidence'))
+    await reply('lead',response)
+    const held=await state('blocked')
+    assert.equal(held.items[0].owner,'a')
+    assert.equal(held.items[0].reviewer,'b')
+    assert.equal(held.items[0].attempt,1)
+    assert.equal(held.items[0].extraRetries??0,0)
+    assert.equal(held.summary,'')
+    counts(4)
+  })
+}
+
+await scenario('A desktop decision can bring the original coordinator back once for a failed legacy item',async({
+  start,project,reply,state,counts
+})=>{
+  await start({retries:0})
+  await reply('lead',plan('a','b'))
+  await reply('a','Finished first item')
+  await reply('b',review())
+  await reply('b','Second draft')
+  await reply('a',review('rework','Incomplete second item'))
+  const held=await state('blocked')
+  const request=coordinate(held,2)
+  for(const actor of ['Codex','Grok','DSH 助手'])await denied(project('coordinate',request,actor))
+  for(const bad of [{id:randomUUID()},{index:1},{confirmed:false},{revision:held.revision-1},{extra:1},{owner:'a'}]){
+    await denied(project('coordinate',{...request,...bad}))
+  }
+  const results=await Promise.all([project('coordinate',request),project('coordinate',request)])
+  assert.deepEqual(results.map(x=>x.ok).sort(),[false,true])
+  await denied(project('recover',recovery(held,2)))
+  const prompt=await reply('lead',decision('add',1,'Provide the full result'))
+  assert.ok(prompt.includes('【协调介入】')&&prompt.includes('Second draft')&&prompt.includes('Incomplete second item'))
+  assert.ok((await reply('b','Full output')).includes('Provide the full result'))
+  await reply('a',review())
+  await reply('lead','Finished both items')
+  const final=await state('review')
+  assert.equal(final.leadAuto,true)
+  assert.deepEqual(final.items[0],held.items[0])
+  assert.deepEqual(final.items.map(x=>x.attempt),[1,2])
+  await denied(project('coordinate',request))
+  counts(9)
+})
+
+await scenario('A project-wide stop during review never reaches the coordinator',async({
+  options,project,reply,state,counts
+})=>{
+  await managed(project,options)
+  await reply('lead',plan('a','b'))
+  await reply('a','Draft')
+  await reply('b',review('blocked','【阻塞】Missing approval'))
+  const held=await state('blocked')
+  assert.equal(held.items[1].attempt,0)
+  await denied(project('coordinate',coordinate(held,1)))
+  await denied(project('recover',recovery(held,1)))
+  counts(3)
+})
+
+await scenario('Revocation overrides an outstanding coordinator decision',async({
+  options,project,reply,receive,status,counts
+})=>{
+  const {id}=await managed(project,options,{retries:0})
+  await reply('lead',plan('a'))
+  await reply('a','Draft')
+  await reply('b',review('blocked','No evidence'))
+  const pending=await receive('lead')
+  assert.ok(pending.text.includes('【协调介入】'))
+  await good(project('stop',{id}))
+  pending.reply(decision('add',3,'Late approval'))
+  await turn()
+  const stopped=await status()
+  assert.equal(stopped.state,'stopped')
+  assert.equal(stopped.items[0].extraRetries??0,0)
+  await denied(project('coordinate',coordinate(stopped,1)))
+  counts(4)
+})
+
+await scenario('A Codex coordinator receives only the text review ticket and re-arms for the summary',async({
+  options,project,seats,codex,remote,claim,arm,reply,state,counts
+})=>{
+  const {id}=await managed(project,options,{members:{...seats,lead:codex}})
+  const submit=await claim(codex,id,arm(codex,id))
+  assert.equal((await submit(plan('a'))).continue_project,true)
+  const pending=arm(codex,id)
+  await reply('a','Incomplete draft')
+  await reply('b',review('blocked','Missing test run'))
+  const event=await good(pending)
+  assert.equal(event.project_id,id)
+  const worker=(action,fields={})=>remote(codex,{op:'worker',action,task_id:event.task_id,...fields})
+  await denied(worker('claim',{developer:true,project_id:id}))
+  const check=await good(worker('claim'))
+  assert.equal(check.next,'review')
+  assert.equal(check.project_id,id)
+  assert.ok(!Object.hasOwn(check,'development_scope'))
+  for(const text of ['【协调介入】','Missing test run','Incomplete draft'])assert.ok(check.task.includes(text))
+  const answer={ticket:check.ticket,message:decision('rework',0,'Attach test output')}
+  assert.equal((await good(worker('complete',answer))).continue_project,true)
+  await denied(worker('complete',answer))
+  const last=arm(codex,id)
+  assert.ok((await reply('a','Fixture tests passed')).includes('Attach test output'))
+  await reply('b',review())
+  const summarize=await claim(codex,id,last)
+  assert.equal((await summarize('Recorded')).continue_project,false)
+  const final=await state('review')
+  assert.equal(final.items[0].attempt,2)
+  assert.equal(final.summary,'Recorded')
+  counts(7)
+})
+
+await scenario('Parallel evidence is coordinated one item at a time without crossing owners or budgets',async({
+  options,project,team,simultaneous,reply,receive,delivered,state,counts
+})=>{
+  await good(project('startIndependent',{...options,independent:true,leadAuto:true,retries:0,members:team,parallel:2}))
+  await reply('lead',linked(['a','c',[],1],['b','d',[],1]))
+  const writes=await simultaneous('ab')
+  writes.a.reply('Fixture A')
+  writes.b.reply('Fixture B')
+  const peers=await simultaneous('cd')
+  peers.d.reply(review('rework','Evidence for B missing'))
+  peers.c.reply(review('blocked','Evidence for A missing'))
+  const seen=[]
+  for(let i=0;i<2;i++){
+    const prompt=await receive('lead')
+    await turn()
+    assert.equal(delivered.length,6+i,'The lead can only have one active decision')
+    const key=prompt.text.includes('Fixture A')?'A':'B'
+    assert.ok(prompt.text.includes('Fixture '+key)&&prompt.text.includes('Evidence for '+key+' missing'))
+    seen.push(key)
+    prompt.reply(key==='A'?decision('hold',0,'Wait on A'):decision('add',1,'Fix B only'))
+  }
+  assert.deepEqual(seen.sort(),['A','B'])
+  const retry=await reply('b','New B evidence')
+  assert.ok(retry.includes('Fix B only')&&!retry.includes('Wait on A'))
+  await reply('d',review())
+  const held=await state('blocked')
+  assert.deepEqual(held.recovery.retry,[1])
+  assert.deepEqual(held.items.map(x=>x.extraRetries??0),[0,1])
+  assert.deepEqual(held.items.map(x=>x.attempt),[1,2])
+  counts(9)
+  await good(project('recover',recovery(held,1)))
+  await reply('a','New A evidence')
+  await reply('c',review())
+  await reply('lead','Fully checked')
+  assert.deepEqual((await state('review')).items.map(x=>x.attempt),[2,2])
+  counts(12)
+})
+
+await scenario('Recovery rechecks the DSH model and a user stop wins during asynchronous revalidation',async({
+  start,project,reply,state,counts,bridge,seats,status
+})=>{
+  const {id}=await start({retries:0})
+  await reply('lead',plan('a'))
+  await reply('a','Missing evidence')
+  await reply('b',review('rework','Provide evidence'))
+  const held=await state('blocked')
+  const prior=bridge.work.current
+  bridge.work.current=async key=>key===seats.a.id?{provider:'offline',model:'other'}:prior(key)
+  await denied(project('recover',recovery(held,1)))
+  assert.equal((await status()).revision,held.revision)
+  let arrived,release
+  const entered=new Promise(resolve=>{arrived=resolve})
+  const gate=new Promise(resolve=>{release=resolve})
+  bridge.work.current=async key=>{
+    if(key===seats.a.id){arrived();await gate}
+    return prior(key)
+  }
+  const reopening=project('recover',recovery(held,1))
+  await entered
+  await good(project('stop',{id}))
+  release()
+  await denied(reopening)
+  assert.equal((await status()).state,'stopped')
+  counts(3)
+})
+
 await scenario('Failed DSH turn stops the project instead of trusting its answer',async({
   start,reply,state,counts
 })=>{

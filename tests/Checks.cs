@@ -44,7 +44,7 @@ internal static class BridgeChecks
         var join=(Button)win.FindName("GrokJoin");
         var send=(Button)win.FindName("Send");
         var tasks=(Button)win.FindName("Tasks");
-        var empty=Json.Decode<Obj>(Json.Encode(new {release=4,loadedVersion="4.8.3",supportsTasks=true,supportsStandby=true,items=new object[0]}));
+        var empty=Json.Decode<Obj>(Json.Encode(new {release=4,loadedVersion="4.9.0",supportsTasks=true,supportsStandby=true,items=new object[0]}));
         desk.Catalog(empty);
         var sidebar=new GrokSidebar("请展开 Grok 侧边栏");
         desk.ShowSidebar(sidebar);
@@ -67,7 +67,7 @@ internal static class BridgeChecks
         Require(((TextBlock)win.FindName("Heading")).Text=="验收记录","preview title");
         Render(win,1016,710,"grok-discovery");
         var registered=new {id="desktop-00000000-0000-4000-a000-0000000000ab",title="验收记录",manual=true,project="Grok 桌面 · 已登记"};
-        var found=Json.Decode<Obj>(Json.Encode(new {release=4,loadedVersion="4.8.3",supportsTasks=true,supportsStandby=true,items=new[]{registered}}));
+        var found=Json.Decode<Obj>(Json.Encode(new {release=4,loadedVersion="4.9.0",supportsTasks=true,supportsStandby=true,items=new[]{registered}}));
         desk.Catalog(found);
         Require(list.Items.Count==2&&list.SelectedIndex==-1&&!input.IsEnabled&&!tasks.IsEnabled,"no target selected by display label");
         search.Text="示例项目";
@@ -124,7 +124,7 @@ internal static class BridgeChecks
         desk.Render(delivered);
         Require(banner.Visibility==Visibility.Collapsed&&input.Text=="下一条草稿","draft survives receipt transitions");
         Console.WriteLine("PASS: pending Grok notice, actual reply, timeout, target changes, draft and send state");
-        var sleeping=Json.Decode<Obj>(Json.Encode(new {release=4,supportsTasks=true,loadedVersion="4.8.3",items=new[]{new {id=registered.id,title="等待原会话恢复 · 0000ab",offline=true}}}));
+        var sleeping=Json.Decode<Obj>(Json.Encode(new {release=4,supportsTasks=true,loadedVersion="4.9.0",items=new[]{new {id=registered.id,title="等待原会话恢复 · 0000ab",offline=true}}}));
         search.Clear();
         desk.Catalog(sleeping);
         desk.Choose(registered.id,true);

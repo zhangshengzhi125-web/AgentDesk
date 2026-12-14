@@ -278,3 +278,118 @@ const complete=makePrompt(allBatches,'summary')
 assert.ok(complete.length<=11000)
 for(const [i,row] of allBatches.items.entries())assert.ok(complete.includes('第 '+row.batch+' 批 · 第 '+(i+1)+' 项 · '+row.title))
 console.log('PASS: batch-aware plan, execution, repair, independent review and bounded summaries keep per-item write limits intact')
+
+const graph=(items,parallel=1)=>parsePlan(raw({items}),12,trio,parallel,true)
+const left={...ticket,reviewer:'b',paths:['src\\page.js'],dependsOn:[]}
+const right={...second,reviewer:'a',paths:['src/stats.js'],dependsOn:[]}
+const following={...right,title:'复用',dependsOn:[1],paths:['src/page.js']}
+const graphItems=graph([left,right,following])
+assert.deepEqual(graphItems.map(j=>j.batch),[1,2,3])
+assert.deepEqual(graphItems[0],{...left,batch:1,paths:['src/page.js']})
+assert.deepEqual(graphItems[2].dependsOn,[1])
+for(const missing of ['reviewer','paths','dependsOn']){
+  reject(()=>graph([{...left,[missing]:undefined}]))
+}
+reject(()=>graph([{...left,batch:1}]))
+reject(()=>graph([{...left,paths:['../x']}]))
+reject(()=>graph([{...left,paths:['share','SHARE/f']}]))
+reject(()=>graph([{...left,reviewer:'a'}]))
+reject(()=>graph([left,right],2))
+reject(()=>parsePlan(raw({items:[left]}),1,trio))
+reject(()=>parsePlan(raw({items:[left]}),1,trio,1,'true'))
+reject(()=>parsePlan('{"items":[{"d\\u0065pendsOn":[1],'+raw(left).slice(1)+']}',1,trio,1,true))
+for(const bad of [null,1,'1',{},false,[[1]],[1,1],[0],[-1],[2],[3],['1'],[false],[null],[1.1],[{}]]){
+  reject(()=>graph([left,{...right,dependsOn:bad}]))
+}
+reject(()=>graph([left,right,{...following,dependsOn:[1,1]}]))
+reject(()=>graph([{...left,dependsOn:[2]},right]))
+assert.equal(graph([{...left,paths:[]}])[0].paths.length,0)
+console.log('PASS: opt-in serial plans require explicit reviewers, valid relative paths and unique prior dependencies')
+
+const batch1={...one,dependsOn:[]},batch2={...two,dependsOn:[]}
+const chained=[batch1,batch2,{...exclusive,dependsOn:[1,2]},{...left,title:'合并',batch:3,dependsOn:[3],paths:['ＳＲＣ']}]
+assert.deepEqual(graph(chained,2).map(i=>i.dependsOn),[[],[],[1,2],[3]])
+for(const bad of [
+  [batch1,{...batch2,dependsOn:[1]}],
+  [{...batch1,paths:[]},batch2],
+  [batch1,{...batch2,paths:['src']}],
+  [batch1,{...batch2,batch:2,paths:['Src/Page.js']}],
+  [...chained.slice(0,3),{...chained[3],dependsOn:[1]}],
+  [...chained.slice(0,3),{...chained[3],dependsOn:[2]}],
+  [...chained.slice(0,3),{...chained[3],dependsOn:[]}],
+  [...chained.slice(0,3),{...chained[3],paths:['src','src/a']}],
+  [batch1,{...batch2,batch:2,dependsOn:[1]},{...chained[3],dependsOn:[1]}]
+])reject(()=>graph(bad,2))
+const many=Array.from({length:12},(_,i)=>({...left,title:'任务 '+i,dependsOn:i?[i]:[]}))
+assert.equal(graph(many).length,12)
+assert.equal(graph([left,{...right,paths:['src/page.js-extra']}]).length,2)
+console.log('PASS: same-batch references and undeclared cross-batch overlaps rejected, transitive dependencies accepted')
+
+for(const parallel of [1,2,4]){
+  const base={...large,independent:true,items:[],parallel,members:allCodex}
+  const message=makePrompt(base,'plan')
+  assert(message.length<=11000)
+  for(const text of ['dependsOn','此前所有任务','禁止写入','仅当前置项全部复核通过'])assert(message.includes(text))
+  assert(!message.includes('每批全部复核通过后才进入下一批'))
+  const example=message.split('\n').find(line=>line.startsWith('{"items":'))
+  assert.equal(Object.hasOwn(JSON.parse(example).items[0],'batch'),parallel>1)
+  const item=parsePlan(example,1,seats,parallel,true)[0]
+  assert.deepEqual(item.dependsOn,[])
+  assert.equal(item.reviewer,'b')
+  const task={...base,current:1,items:[{...item,paths:[],attempt:1,report:'报告'}]}
+  assert.match(makePrompt(task,'implement'),/本项独占本批，禁止写入文件/)
+  const message2=makePrompt(task,'review')
+  for(const text of ['立即停止整个项目','【阻塞】','blocked 挂起本项','不修改或代做','开发授权不适用于复核'])assert(message2.includes(text))
+  for(const invalid of [{...item,dependsOn:[1]},{...item,dependsOn:undefined},{...item,paths:['../x']}])
+    reject(()=>makePrompt({...task,items:[invalid]},'implement'))
+}
+console.log('PASS: independent planning examples, no-write tasks and project-wide stop instructions survive maximum grant sizes')
+
+const recovered={...p,independent:true,items:graphItems.map((x,i)=>({
+  ...x,report:'交付 '+i,review:'复核意见 '+i,attempt:1,
+  ...(i===0&&{attempt:4,extraRetries:2,recoveryNote:'仅核对报告，证据不足时标记未验证。'})
+}))}
+const checkpoint=raw(recovered)
+for(const stage of ['implement','review']){
+  const request=makePrompt(recovered,stage)
+  for(const text of [p.scope,'仅本项追加 2 次','合计最多返工 3 次','仅核对报告','不增加权限','src/page.js'])assert(request.includes(text))
+  if(stage==='implement')assert(request.includes('复核意见 0'))
+  const other=makePrompt({...recovered,current:2},stage)
+  assert(!other.includes('仅本项追加')&&!other.includes('仅核对报告'))
+}
+assert.match(makePrompt(recovered,'summary'),/第 4 次/)
+assert.equal(raw(recovered),checkpoint)
+const override=values=>({...recovered,items:[{...recovered.items[0],...values}]})
+reject(()=>makePrompt(override({attempt:5}),'summary'))
+for(const n of [-1,0.5,true,'1',null,Number.MAX_SAFE_INTEGER,Infinity]){
+  for(const stage of ['implement','review','summary'])reject(()=>makePrompt(override({extraRetries:n}),stage))
+}
+for(const note of [' '.repeat(4),'x'.repeat(501),'a\0b','a\udaaa','x\u202e',false,null]){
+  for(const stage of ['implement','review'])reject(()=>makePrompt(override({recoveryNote:note}),stage))
+}
+const maxNote='说'.repeat(500)
+const maxRepair={...large,independent:true,parallel:4,members:allCodex,
+  items:[{...recovered.items[0],paths:maxPaths,task:'项'.repeat(1000),review:'意'.repeat(1000),report:'报'.repeat(16000),recoveryNote:maxNote}]}
+for(const stage of ['implement','review']){
+  const request=makePrompt(maxRepair,stage)
+  assert(request.length<=11000&&request.includes(maxNote)&&request.includes(large.scope))
+}
+console.log('PASS: bounded per-item recovery notes and retry counts stay local and can be summarized without expanding permissions')
+
+for(const independent of [false,true]){
+  const auto={...initial,leadAuto:true,independent,retries:0}
+  const prompt=makePrompt(auto,'plan')
+  assert(prompt.includes('初始返工额度为 0 次')&&prompt.includes('协调窗口在原授权范围内决定'))
+  assert(!prompt.includes('每项最多返工 0 次'))
+  const example=prompt.split('\n').find(line=>line.startsWith('{"items":'))
+  const [task]=parsePlan(example,4,trio,1,independent)
+  const item={...task,attempt:3,extraRetries:2,report:'执行回报',review:'已有意见',recoveryNote:'只补充原单证据'}
+  const resumed={...auto,current:1,items:[item]}
+  const review=makePrompt(resumed,'review')
+  for(const text of ['只补充原单证据','【本项处理说明】','协调窗口决定','不得仅因初始返工额度用尽','【阻塞】','除全局停线外'])assert(review.includes(text))
+  assert(!review.includes('负责人核对说明'))
+  assert(makePrompt(resumed,'implement').includes('已有意见'))
+  assert(makePrompt(resumed,'summary').includes('第 3 次'))
+}
+assert(!makePrompt(p,'review').includes('协调窗口决定'))
+console.log('PASS: authorized coordinator handles quality decisions while scope and global stop instructions remain binding')

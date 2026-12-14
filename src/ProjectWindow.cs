@@ -20,7 +20,10 @@ namespace AgentDesk {
     static readonly string[] Slots={"Lead","A","B","C","D","E","F","G"};
     const int Minimum=3;
     int size=Minimum,capacity=Minimum,maxParallel=1;
-    bool haveOptions,codexMembers,grokAvailable;
+    bool haveOptions,codexMembers,grokAvailable,supportsRecovery;
+    const string LeadPolicy="协调方可在原范围内决定返工或挂起，次数用尽可每次追加 1–3 次，无需逐次确认。回报和复核意见均重复时挂起。不能扩权、改派或代你验收。";
+    const string IndependentPolicy="仅继续前置任务已通过、写入路径不冲突的任务。权限不足或触及停止条件时整个项目停止派单。";
+    const string RecoveryPolicy="只发给原成员，已通过项不重做。工作台不会自动接入原会话，Codex 或 Grok 可能需要重发值守指令。模型调用可能消耗额度。";
     IEnumerable<string> Roles {get{return Slots.Take(size);}}
     static string Key(string role){return role.ToLowerInvariant();}
     static string RoleName(string role){return role=="Lead"?"协调窗口":"成员 "+role;}
@@ -72,6 +75,9 @@ namespace AgentDesk {
     TextBox T(string k){return Part<TextBox>(k);}
     ComboBox C(string k){return Part<ComboBox>(k);}
     CheckBox Grant {get{return Part<CheckBox>("Consent");}}
+    CheckBox RecoveryConsent {get{return Part<CheckBox>("RecoveryConsent");}}
+    bool LeadAuto {get{return Draft?supportsRecovery&&Part<CheckBox>("LeadAuto").IsChecked==true:Object.Equals(snapshot.Get("leadAuto"),true);}}
+    bool Independent {get{return Draft?supportsRecovery&&Part<CheckBox>("Independent").IsChecked==true:Object.Equals(snapshot.Get("independent"),true);}}
     void Show(string k,bool visible){Part<FrameworkElement>(k).Visibility=visible?Visibility.Visible:Visibility.Collapsed;}
     void Warn(string msg){L("Warning").Text=msg??"";Show("Warning",!String.IsNullOrEmpty(msg));}
     Person Choice(string role){return C(role).SelectedItem as Person;}
@@ -101,6 +107,12 @@ namespace AgentDesk {
       return row==null?null:new Person(row);
     }
     bool HasGrok {get{return Roles.Select(Member).Any(p=>p!=null&&p.Side=="grok");}}
+    static bool Passed(Obj job){return job.Str("state")=="复核通过"||job.Str("state")=="通过";}
+    bool NeedsDuty(string role){
+      // A resumed run can be narrower than its original project roster.
+      var seats=snapshot.Get("seats") as IEnumerable;
+      return seats==null||seats.OfType<string>().Contains(Key(role));
+    }
     bool Draft {get{return snapshot==null;}}
     string Phase {get{return snapshot.Str("state");}}
     bool Finished {get{return detached||Terminal(Phase);}}
@@ -199,6 +211,23 @@ namespace AgentDesk {
       C("Limit").SelectionChanged+=(s,e)=>Invalidate();
       C("Retries").SelectionChanged+=(s,e)=>Invalidate();
       C("Parallel").SelectionChanged+=(s,e)=>Invalidate();
+      L("LeadPolicy").Text=LeadPolicy;
+      L("IndependentPolicy").Text=IndependentPolicy;
+      foreach(string name in new[]{"LeadAuto","Independent"}){
+        Part<CheckBox>(name).Checked+=(s,e)=>Invalidate();
+        Part<CheckBox>(name).Unchecked+=(s,e)=>Invalidate();
+      }
+      B("OpenRecovery").Click+=(s,e)=>OpenRecovery();
+      B("BackRecovery").Click+=(s,e)=>{ResetRecovery();Update();};
+      // The action replaces the opener in the footer. A double-click on the
+      // opener must not also submit the newly displayed coordinator request.
+      B("ConfirmRecovery").PreviewMouseLeftButtonDown+=(s,e)=>{if(e.ClickCount>1)e.Handled=true;};
+      B("ConfirmRecovery").Click+=async(s,e)=>await ConfirmRecovery();
+      C("RecoveryChoice").SelectionChanged+=(s,e)=>{if(!loading)SelectRecovery();};
+      C("ExtraRetries").SelectionChanged+=(s,e)=>{if(!loading){RecoveryConsent.IsChecked=false;UpdateRecovery();}};
+      T("RecoveryNote").TextChanged+=(s,e)=>{if(!loading){RecoveryConsent.IsChecked=false;UpdateRecovery();}};
+      RecoveryConsent.Checked+=(s,e)=>UpdateRecovery();
+      RecoveryConsent.Unchecked+=(s,e)=>UpdateRecovery();
       C("History").SelectionChanged+=(s,e)=>{if(!loading)Details();};
       Grant.Checked+=(s,e)=>Update();
       Grant.Unchecked+=(s,e)=>Update();
@@ -211,7 +240,7 @@ namespace AgentDesk {
           if(pick.ShowDialog()==System.Windows.Forms.DialogResult.OK)T("ReportPath").Text=pick.SelectedPath;
         }
       };
-      B("Reload").Click+=async(s,e)=>{Grant.IsChecked=false;Watch();await Refresh(true);};
+      B("Reload").Click+=async(s,e)=>{Grant.IsChecked=false;ResetRecovery();Update();Watch();await Refresh(true);};
       B("Start").Click+=async(s,e)=>await Start();
       B("Pause").Click+=async(s,e)=>await Write(Phase=="paused"?"resume":"pause");
       B("Stop").Click+=async(s,e)=>await Write("stop");
@@ -254,6 +283,8 @@ namespace AgentDesk {
       foreach(var role in Slots){C(role).SelectedIndex=-1;ResetDevelopment(role);}
       foreach(var name in new[]{"Scope","Criteria","Sheet","ReportPath"})T(name).Clear();
       C("Limit").SelectedItem=4;C("Retries").SelectedItem=1;
+      Part<CheckBox>("LeadAuto").IsChecked=supportsRecovery;
+      Part<CheckBox>("Independent").IsChecked=false;
       FitParallel(true);
       Part<ScrollViewer>("Setup").ScrollToTop();
       C("History").ItemsSource=null;T("Details").Clear();
@@ -276,6 +307,12 @@ namespace AgentDesk {
       var rows=Rows(data,"items").Select(r=>new Person(r)).Where(p=>!String.IsNullOrEmpty(p.Id)&&p.Id!="@new"&&
         (p.Side=="dsh"||p.Side=="codex"||p.Side=="grok"&&p.Id.StartsWith("desktop-",StringComparison.Ordinal))).ToArray();
       loading=true;Grant.IsChecked=false;haveOptions=true;
+      bool nowSupported=Object.Equals(data.Get("supportsRecovery"),true);
+      if(nowSupported!=supportsRecovery){
+        supportsRecovery=nowSupported;
+        Part<CheckBox>("LeadAuto").IsChecked=supportsRecovery;
+        Part<CheckBox>("Independent").IsChecked=false;
+      }
       codexMembers=Object.Equals(data.Get("supportsCodexMembers"),true);
       grokAvailable=rows.Any(p=>p.Side=="grok");
       int advertised;
@@ -307,6 +344,7 @@ namespace AgentDesk {
     }
     void Disconnect(){
       if(Closed)return;
+      ResetRecovery();
       epoch++;connected=false;haveOptions=false;Grant.IsChecked=false;
       if(Draft)foreach(var k in Roles)ResetDevelopment(k);
       Warn("服务已断开。等待重新连接，未重新派单。");Update();
@@ -331,7 +369,7 @@ namespace AgentDesk {
         }
       }catch(Exception e){
         if(Closed||stamp!=epoch)return;
-        connected=false;Grant.IsChecked=false;needOptions=true;Warn(Harness.SafeError(e));
+        connected=false;ResetRecovery();Grant.IsChecked=false;needOptions=true;Warn(Harness.SafeError(e));
       }finally{
         reading=false;
         if(!Closed){Update();if(dirty&&!writing&&!dialog)Schedule();}
@@ -342,7 +380,11 @@ namespace AgentDesk {
       if(loading)return;
       bool online=connected&&!writing&&!dialog,editing=Draft&&!writing&&!dialog;
       bool run=Phase=="running"||Phase=="waiting",paused=Phase=="paused",review=Phase=="review";
-      Show("Setup",Draft);Show("Tracking",!Draft);Show("Consent",Draft);Show("Start",Draft);
+      Show("Setup",Draft);Show("Consent",Draft);Show("Start",Draft);
+      Show("RecoverySetup",Draft&&supportsRecovery);
+      L("RetryLabel").Text=LeadAuto?"每单初始返工":"每单最多返工";
+      AutomationProperties.SetName(C("Retries"),L("RetryLabel").Text+"次数");
+      UpdateRecovery();
       Show("Copy",!Draft);Show("New",!Draft&&Finished);
       Show("Pause",!Finished&&(run||paused));Show("Stop",!Draft&&!Finished);
       Show("Accept",!Finished&&review);
@@ -355,8 +397,9 @@ namespace AgentDesk {
       B("Stop").ToolTip="停止后续派单并撤销项目授权。已送达的操作可能仍会完成。";
       B("Pause").ToolTip=paused?"继续投递后续任务。":"暂停后续派单，已送达的任务可能仍会完成。";
       L("Phase").Text=Draft?"待设置":detached?"上次记录":Label(Phase);
-      L("LeadText").Text=Draft?"先约定目标和权限。协调窗口拆单，每单由不同成员执行和复核，最后由你验收。":
+      L("LeadText").Text=Draft?"先约定目标和权限。协调窗口拆单"+(LeadAuto?"并处理复核问题":"")+"，每单由不同成员执行和复核，最后由你验收。":
         Finished?"项目记录保留在本机服务内存中。请在新建项目或退出 DSH 前复制。":
+        Phase=="blocked"?"已停止派单。请核对原会话、执行证据与剩余权限，停止并撤权后无法恢复。":
         "关闭此面板后项目仍会继续。退出 DSH 会中断项目，重新连接不会自动重派。";
       Show("AddMember",Draft);
       B("AddMember").IsEnabled=Draft&&online&&haveOptions&&size<capacity;
@@ -373,7 +416,7 @@ namespace AgentDesk {
         ParallelLimit==1?"只有一名执行成员或仅拆分一单时，按顺序执行。":
         Parallel==1?"默认顺序执行。根据成员数和拆单上限，当前最多可选 "+ParallelLimit+" 单并行。":
         "互不依赖且写入路径不重叠的任务可同批开发。无法明确分开的任务单独执行。每个窗口一次只接一单。";
-      Grant.Content="仅授权这 "+size+" 个窗口按约定自动拆单、派发、复核和返工（"+ExecutionMode+"）";
+      Grant.Content="仅授权这 "+size+" 个窗口按约定自动拆单、派发、复核和返工"+(LeadAuto?"，协调方可追加次数":"")+"（"+ExecutionMode+"）";
       bool duty=false;
       for(int i=0;i<Slots.Length;i++){
         string role=Slots[i];
@@ -395,12 +438,12 @@ namespace AgentDesk {
         C(role).ToolTip=p==null?null:p.Title+"\n"+p.Id;
         L("Picked"+role).Text=p==null?"":p.Title;
         L("Picked"+role).ToolTip=p==null?null:p.Id;
-        bool invite=p!=null&&p.Side!="dsh"&&!Draft&&!Finished&&(run||paused);
+        bool invite=p!=null&&p.Side!="dsh"&&!Draft&&!Finished&&(run||paused)&&NeedsDuty(role);
         Show("Duty"+role,invite);
         B("Duty"+role).IsEnabled=online&&invite;
         duty|=invite;
         string dev=Development(role);
-        L("Hint"+role).Text=p==null?(role=="Lead"?"负责拆单和汇总":"执行任务，复核其他成员的成果"):
+        L("Hint"+role).Text=p==null?(role=="Lead"?LeadAuto?"负责拆单、处理复核问题和汇总":"负责拆单和汇总":"执行任务，复核其他成员的成果"):
           p.Side=="dsh"?Known(p.Route)?LiveDesktop.RouteName(p.Route):"等待核对 DSH 模型":
           (p.Side=="codex"?role=="Lead"?"Codex · 仅限文字协调":dev==null?"Codex · 仅文字复核":
             Draft?"Codex · 复核时仍为只读":"Codex · 开发和测试范围\n"+dev:"Grok · 按原权限接单")+
@@ -411,7 +454,7 @@ namespace AgentDesk {
       B("BrowseSheet").IsEnabled=B("BrowseReport").IsEnabled=editing;
       T("Sheet").IsReadOnly=T("ReportPath").IsReadOnly=!editing;
       L("DutyNote").Text=Draft?"使用 Grok 或 Codex 时，启动后请复制项目值守指令，发到对应的原会话。":
-        "只需向每个相应的原会话发送一次本项目值守指令。已连接时不用再发。";
+        "仅向等待接入的原会话发送本项目值守指令。已连接或不再参与的成员无需重发。";
       string reason=Draft?Problem():null;
       Grant.IsEnabled=Draft&&online&&reason==null;
       B("Start").IsEnabled=Grant.IsEnabled&&Grant.IsChecked==true;
@@ -419,6 +462,7 @@ namespace AgentDesk {
         Draft?reason??(Grant.IsChecked==true?"请核对这 "+size+" 个窗口和授权范围，再启动项目。":"勾选后可启动本项目。"):
         detached?"原服务已重置，当前只显示最后一次收到的记录。":
         Finished?"可复制记录留存。":review?"请核对成果与复核意见，确认满足验收标准后再验收。":
+        Processing?"只使用原成员，不重做已通过项。请核实权限和证据。":
         Phase=="blocked"?"请核对原会话和已执行的操作，不要重复派单。":
         paused?"已暂停后续投递。正在执行的操作可能仍会完成。":"暂停仅影响后续派单。停止后已送达的操作可能仍会完成。";
     }
@@ -443,7 +487,7 @@ namespace AgentDesk {
       if(String.IsNullOrWhiteSpace(T("Criteria").Text))return "请填写验收标准。";
       return null;
     }
-    internal static string Standby(string side,string expected,string project,string development=null,string scope=null){
+    internal static string Standby(string side,string expected,string project,string development=null,string scope=null,bool lead=false,bool leadAuto=false,bool independent=false){
       bool grok=side=="grok";
       if((!grok&&side!="codex")||String.IsNullOrWhiteSpace(expected)||String.IsNullOrWhiteSpace(project))
         throw new BridgeException("请选择本项目中的 Grok 或 Codex 原会话。");
@@ -469,25 +513,31 @@ namespace AgentDesk {
         " 的 claim 领取一次。检查返回的 project_id 与上述编号一致，保留原 ticket。"+
         (grok?"仅在 next=execute 时依照本单 project_prompt 和用户批准的范围、停线及原权限执行，关键操作前用 status 确认 continue。":
         "仅在 next=review 时只分析本单提供的文字，不调用其它工具、不运行命令、不修改文件。")+
+        (lead?"作为协调窗口只分析本单文字，不开发、不调用其他工具、不改派、不能代替用户验收。按本单格式拆单和汇总。"+
+          (independent?"计划须逐项列出依赖与写入路径，未通过的依赖不能跳过。":"")+
+          (leadAuto?"收到协调处理单时，依据执行回报与复核意见，按本单格式决定原范围内返工、挂起或每次追加 1–3 次返工。连续无进展应挂起，越界或权限不足立即停线。":""):"")+
         "不转派，不扩权。回报前用原 ticket 查 status，仍有效时按要求以 complete 或 fail 回报一次，撤销时按 cancelled 处理。"+
         "仅当本单正常完成，回报同时返回 delivered=true 和 continue_project=true 时，才按本项目相同参数再次等待。"+
         "值守返回 stop、项目编号不符、撤销、断线、出错、超时或我要求停止时立即结束，禁止重试或换场。";
     }
     void CopyDuty(string role){
       var p=Member(role);if(Draft||p==null||Finished||!B("Duty"+role).IsEnabled)return;
-      try{Clipboard.SetText(Standby(p.Side,p.Id,snapshot.Str("id"),Development(role),snapshot.Str("scope")));
+      try{Clipboard.SetText(Standby(p.Side,p.Id,snapshot.Str("id"),Development(role),snapshot.Str("scope"),role=="Lead",LeadAuto,Independent));
         Warn("已复制本项目的值守指令，请发到"+RoleName(role)+"的原对话（尾号 "+Tail(p.Id)+"）。");
       }catch(Exception){Warn("复制失败，请重试。");}
     }
-    string StartAction {get{return Parallel>1?"startParallel":size>Minimum?"startGroup":"start";}}
+    string StartAction {get{return Independent?"startIndependent":LeadAuto?"startManaged":Parallel>1?"startParallel":size>Minimum?"startGroup":"start";}}
     internal object StartRequest(){
       if(!Draft||Problem()!=null||Grant.IsChecked!=true||!connected)throw new BridgeException("请再次核对项目设置和授权范围。");
-      return new {op="project",action=StartAction,goal=T("Goal").Text.Trim(),scope=ScopeText(T("Scope").Text),criteria=T("Criteria").Text.Trim(),
-        limit=C("Limit").SelectedItem,retries=C("Retries").SelectedItem,parallel=Parallel,
-        members=Roles.ToDictionary(Key,k=>Choice(k).Target(Development(k))),
-        sheet=HasGrok?T("Sheet").Text.Trim():"",report=HasGrok?T("ReportPath").Text.Trim():"",confirmed=true};
+      var request=new Obj{{"op","project"},{"action",StartAction},{"goal",T("Goal").Text.Trim()},
+        {"scope",ScopeText(T("Scope").Text)},{"criteria",T("Criteria").Text.Trim()},
+        {"limit",C("Limit").SelectedItem},{"retries",C("Retries").SelectedItem},{"parallel",Parallel},
+        {"members",Roles.ToDictionary(Key,k=>Choice(k).Target(Development(k)))},
+        {"sheet",HasGrok?T("Sheet").Text.Trim():""},{"report",HasGrok?T("ReportPath").Text.Trim():""},{"confirmed",true}};
+      if(Independent||LeadAuto){request["independent"]=Independent;request["leadAuto"]=LeadAuto;}
+      return request;
     }
-    bool Confirm(string text,string title,bool detailed=false){
+    bool Confirm(string text,string title,bool detailed=false,string verb="确认授权并启动"){
       dialog=true;Update();
       try{
         if(!detailed)return MessageBox.Show(Window,text,title,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes;
@@ -498,7 +548,7 @@ namespace AgentDesk {
         var layout=new DockPanel{Margin=new Thickness(18)};
         var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,12,0,0)};
         var cancel=new Button{Content="取消",IsCancel=true,Style=(Style)Window.FindResource(typeof(Button))};
-        var confirm=new Button{Content="确认授权并启动",Margin=new Thickness(8,0,0,0),Style=(Style)Window.FindResource(typeof(Button))};
+        var confirm=new Button{Content=verb,Margin=new Thickness(8,0,0,0),Style=(Style)Window.FindResource(typeof(Button))};
         confirm.Click+=(s,e)=>prompt.DialogResult=true;
         buttons.Children.Add(cancel);buttons.Children.Add(confirm);
         DockPanel.SetDock(buttons,Dock.Bottom);layout.Children.Add(buttons);
@@ -513,17 +563,20 @@ namespace AgentDesk {
       string targets=String.Join("\n",Roles.Select(k=>RoleName(k)+"  "+Short(Choice(k).Title,38)+"（编号尾号 "+Tail(Choice(k).Id)+"）"+
         (Development(k)!=null?"\n开发和测试范围\n"+Development(k)+"\n":Choice(k).Side=="codex"?"  ·  仅文字分析":"")));
       return "允许这 "+size+" 个窗口在已填写的范围内自动协作？\n\n"+targets+
-        (Roles.Any(k=>Development(k)!=null)?"\n\n项目范围与停止条件\n"+ScopeText(T("Scope").Text)+"\n每位成员仅可在上述项目和成员授权的交集内开发。填写路径不会隔离文件访问。":"")+
+        (LeadAuto||Independent||Roles.Any(k=>Development(k)!=null)?"\n\n项目范围与停止条件\n"+ScopeText(T("Scope").Text)+"\n每位成员仅可在上述项目和成员授权的交集内开发。填写路径不会隔离文件访问。":"")+
+        (LeadAuto||Independent?"\n\n验收标准\n"+T("Criteria").Text.Trim():"")+
         "\n\n项目目标  "+Short(T("Goal").Text,86)+"\n最多拆分 "+C("Limit").SelectedItem+
-        " 单，每单最多返工 "+C("Retries").SelectedItem+" 次。"+ExecutionMode+"。"+
+        (LeadAuto?" 单，每单初始返工 ":" 单，每单最多返工 ")+C("Retries").SelectedItem+" 次。"+ExecutionMode+"。"+
         (Parallel>1?"仅将独立且写入路径不重叠的任务安排在同一批，每个窗口一次只接一单。路径约定无法隔离文件访问。":"")+
+        (LeadAuto?"\n协调方自动介入。"+LeadPolicy:"")+
+        (Independent?"\n挂起受阻项，继续无依赖任务。"+IndependentPolicy:"")+
         "\n成员可见计划和回报，执行沿用原权限，每次模型调用都可能消耗额度。"+
         "\n\n关闭页面后仍会继续。可在此暂停后续投递，或停止并撤销项目授权。";
     }
     async Task Start(){
       if(!Draft||!B("Start").IsEnabled)return;
       var request=StartRequest();
-      if(!Confirm(Confirmation(),"确认本次项目授权",Roles.Any(k=>Development(k)!=null)))return;
+      if(!Confirm(Confirmation(),"确认本次项目授权",LeadAuto||Independent||Roles.Any(k=>Development(k)!=null)))return;
       if(!Draft||!B("Start").IsEnabled||Closed||Json.Encode(request)!=Json.Encode(StartRequest()))return;
       await Write(StartAction,request);
     }
@@ -533,6 +586,138 @@ namespace AgentDesk {
       if(!Confirm("已核对项目产物、测试证据和交叉复核意见，确认符合约定的验收标准？","确认项目验收"))return;
       if(Closed||data!=snapshot||!B("Accept").IsEnabled)return;
       await Write("accept");
+    }
+    sealed class RecoveryOption {
+      internal string Action;
+      internal int Index;
+      public string Title {get;set;}
+      internal RecoveryOption(string action,int index,string label,Obj job){
+        Action=action;Index=index;
+        Title=label+"  ·  第 "+index+" 单  ·  "+Short(job.Str("title"),28);
+      }
+    }
+    string recoveryProject;
+    object recoveryRevision;
+    bool Processing {get{return recoveryProject!=null;}}
+    RecoveryOption SelectedRecovery {get{return C("RecoveryChoice").SelectedItem as RecoveryOption;}}
+    static IEnumerable<int> Numbers(Obj obj,string key){
+      return ((obj.Get(key) as IEnumerable)??new object[0]).OfType<int>().Distinct();
+    }
+    IEnumerable<RecoveryOption> RecoveryOptions(){
+      if(!connected||Finished||Phase!="blocked"||snapshot.Get("revision")==null||Rows(snapshot,"active").Length!=0)yield break;
+      var allowed=snapshot.Get("recovery") as Obj;
+      var jobs=Rows(snapshot,"items");
+      foreach(int index in Numbers(allowed,"retry")){
+        if(index<1||index>jobs.Length)continue;
+        var job=jobs[index-1];
+        if(job.Str("state")!="已挂起"&&job.Str("state")!="未通过")continue;
+        yield return new RecoveryOption("coordinate",index,"交协调方处理",job);
+        yield return new RecoveryOption("recover",index,"安排返工",job);
+      }
+      foreach(int index in Numbers(allowed,"advance")){
+        if(index<1||index>jobs.Length)continue;
+        var job=jobs[index-1];
+        if(job.Str("state")!="待执行"||Convert.ToInt32(job.Get("attempt"))!=0)continue;
+        yield return new RecoveryOption("advance",index,"单独执行",job);
+      }
+    }
+    static long Extra(Obj item){return Convert.ToInt64(item.Get("extraRetries"));}
+    long Remaining(Obj item){
+      return Math.Max(0,Convert.ToInt32(snapshot.Get("retries"))+Extra(item)-Math.Max(0,Convert.ToInt64(item.Get("attempt"))-1));
+    }
+    void ResetRecovery(){
+      if(!Processing)return;
+      bool wasLoading=loading;loading=true;
+      recoveryProject=null;recoveryRevision=null;
+      C("RecoveryChoice").ItemsSource=null;C("ExtraRetries").ItemsSource=null;
+      RecoveryConsent.IsChecked=false;
+      T("RecoveryNote").Clear();T("RecoveryReview").Clear();
+      loading=wasLoading;
+    }
+    void OpenRecovery(){
+      var options=RecoveryOptions().ToArray();
+      if(writing||dialog||Processing||options.Length==0)return;
+      recoveryProject=snapshot.Str("id");recoveryRevision=snapshot.Get("revision");
+      loading=true;
+      C("RecoveryChoice").ItemsSource=options;
+      int target=C("History").SelectedIndex-3;
+      C("RecoveryChoice").SelectedIndex=Math.Max(0,Array.FindIndex(options,o=>o.Index==target));
+      loading=false;
+      SelectRecovery();Update();
+    }
+    void SelectRecovery(){
+      var choice=SelectedRecovery;
+      if(choice==null){ResetRecovery();Update();return;}
+      var item=Rows(snapshot,"items")[choice.Index-1];
+      long remaining=Remaining(item);
+      bool retry=choice.Action=="recover",coordinate=choice.Action=="coordinate";
+      loading=true;
+      RecoveryConsent.IsChecked=false;
+      T("RecoveryNote").Clear();
+      C("ExtraRetries").ItemsSource=remaining==0?Enumerable.Range(1,3).ToArray():Enumerable.Range(0,4).ToArray();
+      C("ExtraRetries").SelectedIndex=0;
+      Show("RetryFields",retry);
+      Show("RecoveryConsent",!coordinate);
+      L("RecoveryConsentText").Text=retry?"我已核对原权限、证据与已完成操作，可在原范围内返工。":
+        "我已核对原权限与证据，本单不依赖未通过项，写入无冲突。";
+      L("RecoveryHint").Text="剩余返工 "+remaining+" 次。"+(coordinate?"将恢复本项目并启用协调方自动介入。"+LeadPolicy:
+        (retry?(remaining==0?"请为本单追加 1–3 次。":"本次消耗一次，追加次数仅对本单有效。")+"通过后继续原计划。":
+        "只推进这一单，其他受阻项继续挂起。请核对依赖和写入路径。")+
+        (LeadAuto?"复核遇到问题，协调方仍可自动介入并追加次数。":""));
+      T("RecoveryReview").Text=JobText(item,choice.Index-1)+"\n\n停线说明\n"+snapshot.Str("note")+
+        "\n\n原项目约定与成员\n"+Overview()+"\n\n全部任务\n"+FollowGroup(Rows(snapshot,"items"));
+      T("RecoveryReview").ScrollToHome();
+      B("ConfirmRecovery").Content=coordinate?"恢复并交协调方处理":retry?"核对并返工":"核对并单独执行";
+      loading=false;UpdateRecovery();
+    }
+    bool CurrentRecovery(){
+      var option=SelectedRecovery;
+      return Processing&&option!=null&&recoveryProject==snapshot.Str("id")&&Object.Equals(recoveryRevision,snapshot.Get("revision"))&&
+        RecoveryOptions().Any(o=>o.Index==option.Index&&o.Action==option.Action);
+    }
+    static bool ValidNote(string note){
+      return note.Length<=500&&!Regex.IsMatch(note,@"[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]");
+    }
+    internal Obj RecoveryRequest(){
+      if(Closed||writing||dialog||!CurrentRecovery())return null;
+      var option=SelectedRecovery;
+      var request=new Obj{{"op","project"},{"action",option.Action},{"id",recoveryProject},
+        {"revision",recoveryRevision},{"index",option.Index},{"confirmed",true}};
+      if(option.Action=="coordinate")return request;
+      if(RecoveryConsent.IsChecked!=true)return null;
+      if(option.Action=="advance")request["confirmIndependent"]=true;
+      else{
+        int extra=Convert.ToInt32(C("ExtraRetries").SelectedItem);
+        string note=ScopeText(T("RecoveryNote").Text);
+        if(C("ExtraRetries").SelectedItem==null||extra<0||extra>3||Remaining(Rows(snapshot,"items")[option.Index-1])+extra<1||!ValidNote(note))return null;
+        request["extra"]=extra;request["note"]=note;
+      }
+      return request;
+    }
+    void UpdateRecovery(){
+      if(loading)return;
+      if(Processing&&!CurrentRecovery())ResetRecovery();
+      bool available=!Processing&&RecoveryOptions().Any();
+      Show("Tracking",!Draft&&!Processing);Show("RecoveryPanel",Processing);
+      Part<DockPanel>("RecoveryPanel").IsEnabled=!writing&&!dialog;
+      Show("OpenRecovery",available);Show("ConfirmRecovery",Processing);
+      B("OpenRecovery").IsEnabled=available&&!writing&&!dialog;
+      B("ConfirmRecovery").IsEnabled=RecoveryRequest()!=null;
+      if(Processing)L("RecoveryPolicy").Text=ValidNote(ScopeText(T("RecoveryNote").Text))?RecoveryPolicy:"请将补充说明缩短到 500 字以内，去掉控制字符。";
+    }
+    async Task ConfirmRecovery(){
+      var request=RecoveryRequest();
+      if(request==null)return;
+      string action=request.Str("action");
+      if(action!="coordinate"){
+        string text=SelectedRecovery.Title+"\n"+L("RecoveryHint").Text+"\n"+L("RecoveryPolicy").Text+
+          (action=="recover"?"\n本单追加返工 "+request.Get("extra")+" 次。补充说明不增加权限。\n"+request.Str("note"):
+          "\n已核实本单不依赖未通过项且无写入冲突。")+"\n\n"+T("RecoveryReview").Text;
+        if(!Confirm(text,"确认恢复本项目",true,action=="recover"?"确认返工":"确认单独执行"))return;
+      }
+      if(Json.Encode(request)!=Json.Encode(RecoveryRequest()))return;
+      ResetRecovery();
+      await Write(action,request);
     }
     async Task Write(string action,object request=null){
       if(writing||Closed||!connected||dialog||Draft&&action!=StartAction)return;
@@ -582,8 +767,8 @@ namespace AgentDesk {
       L("Budget").Text=Budget()+"   ·   项目 "+Tail(id);
       L("Budget").ToolTip=id;
       L("Note").Text=data.Str("note")??"";
-      int passed=jobs.Count(j=>j.Str("state")=="复核通过"||j.Str("state")=="通过");
-      L("Counter").Text=Parallel>1&&jobs.Length>0?"已通过 "+passed+" / "+jobs.Length+" 单":
+      int passed=jobs.Count(Passed);
+      L("Counter").Text=(Parallel>1||Independent)&&jobs.Length>0?"已通过 "+passed+" / "+jobs.Length+" 单":
         jobs.Length>0&&index>0&&index<=jobs.Length?"第 "+index+" / "+jobs.Length+" 单":"共 "+jobs.Length+" 单";
       var bar=Part<ProgressBar>("Progress");
       bar.Maximum=Math.Max(1,jobs.Length);bar.Value=passed;
@@ -598,7 +783,9 @@ namespace AgentDesk {
       Details();Update();
     }
     string Budget(){
-      return "拆单上限 "+snapshot.Get("limit")+" 单   ·   每单最多返工 "+snapshot.Get("retries")+" 次   ·   "+ExecutionMode;
+      bool recovery=snapshot.ContainsKey("leadAuto")||snapshot.ContainsKey("recovery");
+      return "拆单上限 "+snapshot.Get("limit")+" 单   ·   "+(recovery?"每单初始返工 ":"每单最多返工 ")+snapshot.Get("retries")+" 次   ·   "+ExecutionMode+
+        (LeadAuto?"   ·   协调方自动介入":"")+(Independent?"   ·   挂起后继续无依赖任务":"");
     }
     string Overview(){
       var buf=new StringBuilder();
@@ -609,6 +796,8 @@ namespace AgentDesk {
         if(p!=null&&p.Side=="codex")buf.AppendLine(Development(role)!=null?"开发和测试范围\n"+Development(role):"仅文字分析");
       }
       buf.AppendLine(Budget());
+      if(LeadAuto)buf.AppendLine(LeadPolicy);
+      if(Independent)buf.AppendLine(IndependentPolicy);
       buf.AppendLine("\n目标\n"+snapshot.Str("goal")+"\n\n范围与停止条件\n"+snapshot.Str("scope")+"\n\n验收标准\n"+snapshot.Str("criteria"));
       if(HasGrok)buf.AppendLine("\nGrok 任务单  "+snapshot.Str("sheet")+"\n回报目录  "+snapshot.Str("report"));
       return buf.ToString();
@@ -643,24 +832,46 @@ namespace AgentDesk {
           previous=batch;
         }
         lines.AppendLine("第 "+(i+1)+" 单   ·   "+(job.Str("owner")??"—").ToUpperInvariant()+" 执行 / "+
-          (job.Str("reviewer")??"—").ToUpperInvariant()+" 复核   ·   "+job.Str("state")+"   ·   "+Short(job.Str("title"),48));
+          (job.Str("reviewer")??"—").ToUpperInvariant()+" 复核   ·   "+job.Str("state")+"   ·   "+Short(job.Str("title"),48)+Dependencies(job));
       }
       return lines.ToString().TrimEnd();
+    }
+    static string Dependencies(Obj item){
+      if(item.Get("dependsOn")==null)return "";
+      var dependencies=Numbers(item,"dependsOn").Select(n=>"第 "+n+" 单").ToArray();
+      return dependencies.Length==0?"   ·   无前置依赖":"   ·   依赖 "+String.Join("、",dependencies);
+    }
+    static string History(Obj job){
+      var text=new StringBuilder();
+      foreach(var entry in Rows(job,"coordination")){
+        string decision=entry.Str("decision");
+        text.Append("\n\n协调方介入  ·  第 ").Append(entry.Get("attempt")).Append(" 次尝试  ·  ")
+          .Append(decision=="rework"?"返工":decision=="hold"?"挂起":decision=="add"?"追加并返工":decision)
+          .Append("  ·  追加返工 ").Append(entry.Get("extra")??0).Append(" 次\n").Append(entry.Str("reason"));
+      }
+      foreach(var entry in Rows(job,"history")){
+        text.Append("\n\n历史回报  ·  第 ").Append(entry.Get("attempt")).Append(" 次尝试\n")
+          .Append(entry.Str("report")).Append("\n历史复核\n").Append(entry.Str("review"));
+      }
+      return text.ToString();
     }
     string JobText(Obj job,int i){
       string owner=job.Str("owner"),reviewer=job.Str("reviewer");
       if(size==Minimum&&String.IsNullOrEmpty(reviewer))reviewer=owner=="a"?"b":owner=="b"?"a":null;
       string group="";
-      if(Parallel>1){
+      if(Parallel>1||Independent){
         var paths=((job.Get("paths") as IEnumerable)??new object[0]).OfType<string>().ToArray();
-        group="\n第 "+job.Get("batch")+" 批   ·   "+(paths.Length==0?"单独执行，写入范围以项目约定为准":"写入路径\n"+String.Join("\n",paths));
+        group="\n第 "+job.Get("batch")+" 批   ·   "+(paths.Length==0?Independent?"只读，禁止写入文件":"单独执行，写入范围以项目约定为准":"写入路径\n"+String.Join("\n",paths));
       }
-      return "第 "+(i+1)+" 单   ·   "+job.Str("state")+"\n"+job.Str("title")+
+      return "第 "+(i+1)+" 单   ·   "+job.Str("state")+Dependencies(job)+"\n"+job.Str("title")+
         "\n执行成员 "+(owner??"—").ToUpperInvariant()+"   ·   复核成员 "+(reviewer??"—").ToUpperInvariant()+"   ·   尝试次数 "+job.Get("attempt")+
+        (snapshot.ContainsKey("recovery")||snapshot.ContainsKey("leadAuto")||Extra(job)>0?
+          "\n累计追加返工 "+Extra(job)+" 次   ·   剩余返工 "+Remaining(job)+" 次":"")+
         group+
         (String.IsNullOrEmpty(job.Str("task"))?"":"\n\n任务\n"+job.Str("task"))+
+        (String.IsNullOrEmpty(job.Str("recoveryNote"))?"":"\n\n本单处理说明\n"+job.Str("recoveryNote"))+
         "\n\n执行回报\n"+(String.IsNullOrWhiteSpace(job.Str("report"))?"尚无回报":job.Str("report"))+
-        "\n\n交叉复核\n"+(String.IsNullOrWhiteSpace(job.Str("review"))?"尚无意见":job.Str("review"));
+        "\n\n交叉复核\n"+(String.IsNullOrWhiteSpace(job.Str("review"))?"尚无意见":job.Str("review"))+History(job);
     }
     string Log(){
       var buf=new StringBuilder();
@@ -677,7 +888,7 @@ namespace AgentDesk {
     internal string Record(){
       if(Draft)return "";
       var list=new[]{Overview(),(detached?"上次服务记录   ·   ":"")+Label(Phase)+"   ·   "+snapshot.Str("stage")+"\n"+snapshot.Str("note")+
-        (Parallel>1?"\n"+ParallelStatus(true):""),"协调窗口总结\n"+Summary()};
+        (Parallel>1||Independent||LeadAuto?"\n"+ParallelStatus(true):""),"协调窗口总结\n"+Summary()};
       return String.Join("\n\n",list.Concat(Rows(snapshot,"items").Select((row,i)=>JobText(row,i))).Concat(new[]{"事件记录\n"+Log()}));
     }
     void Details(){
@@ -687,7 +898,7 @@ namespace AgentDesk {
       var jobs=Rows(snapshot,"items");
       string value=selected==1?Overview():selected==2?Log():selected==3?Summary():
         selected==0&&(Phase=="review"||Phase=="accepted")?Summary():
-        selected==0&&Parallel>1?FollowGroup(jobs):
+        selected==0&&(Parallel>1||Independent)?FollowGroup(jobs):
         i>=0&&i<jobs.Length?JobText(jobs[i],i):Overview();
       if(T("Details").Text!=value){T("Details").Text=value;T("Details").ScrollToHome();}
     }

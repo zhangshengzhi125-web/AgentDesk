@@ -103,7 +103,7 @@
        <ComboBox Name="Limit" Width="62" AutomationProperties.Name="拆单上限"/>
       </StackPanel>
       <StackPanel Orientation="Horizontal" Margin="0,0,10,4">
-       <TextBlock Text="每单最多返工" Margin="0,0,6,0" Style="{StaticResource Caption}"/>
+       <TextBlock Name="RetryLabel" Text="每单最多返工" Margin="0,0,6,0" Style="{StaticResource Caption}"/>
        <ComboBox Name="Retries" Width="56" AutomationProperties.Name="每单最多返工次数"/>
        <TextBlock Text="次" Margin="5,0,0,0" VerticalAlignment="Center"/>
       </StackPanel>
@@ -114,6 +114,12 @@
       </StackPanel>
      </WrapPanel>
      <TextBlock Name="ParallelHint" Style="{StaticResource Minor}" Margin="0,2,0,10"/>
+     <StackPanel Name="RecoverySetup" Visibility="Collapsed">
+      <CheckBox Name="LeadAuto" Content="协调方自动介入" FontWeight="SemiBold"/>
+      <TextBlock Name="LeadPolicy" Style="{StaticResource Minor}" Margin="19,3,0,9"/>
+      <CheckBox Name="Independent" Content="挂起受阻项，继续无依赖任务" FontWeight="SemiBold"/>
+      <TextBlock Name="IndependentPolicy" Style="{StaticResource Minor}" Margin="19,3,0,10"/>
+     </StackPanel>
      <Border Background="#EFF4FE" CornerRadius="9" Padding="13,10">
       <StackPanel>
        <TextBlock Text="授权前请确认" FontWeight="SemiBold" Foreground="#2749AB" FontSize="13"/>
@@ -143,6 +149,32 @@
     <TextBox Name="Details" Grid.Row="3" AutomationProperties.Name="项目记录" IsReadOnly="True" BorderThickness="0" Background="#F7F9FE" Padding="13,10" TextBlock.LineHeight="22"/>
     <TextBlock Grid.Row="4" Name="Footnote" Style="{StaticResource Minor}" Margin="0,7,0,0"/>
    </Grid>
+   <DockPanel Grid.Column="1" Name="RecoveryPanel" Visibility="Collapsed" Margin="23,14,23,12">
+    <StackPanel DockPanel.Dock="Top">
+     <DockPanel>
+      <Button Name="BackRecovery" DockPanel.Dock="Right" Content="返回进度" Style="{StaticResource Small}"/>
+      <TextBlock Text="处理受阻任务" FontSize="17" FontWeight="Bold" VerticalAlignment="Center"/>
+     </DockPanel>
+     <ComboBox Name="RecoveryChoice" Margin="0,9,0,0" DisplayMemberPath="Title" AutomationProperties.Name="选择任务与处理方式"/>
+     <TextBlock Name="RecoveryHint" Style="{StaticResource Minor}" Margin="0,5,0,6" Foreground="#314984"/>
+    </StackPanel>
+    <StackPanel DockPanel.Dock="Bottom">
+     <StackPanel Name="RetryFields" Margin="0,7,0,0">
+      <WrapPanel>
+       <TextBlock Text="本单追加" Style="{StaticResource Caption}" Margin="0,0,6,0"/>
+       <ComboBox Name="ExtraRetries" Width="56" Height="30" AutomationProperties.Name="本单追加返工次数"/>
+       <TextBlock Text="次" VerticalAlignment="Center" Margin="6,0,15,0"/>
+       <TextBlock Text="补充说明（选填，最多 500 字，不能扩权）" Style="{StaticResource Minor}" VerticalAlignment="Center"/>
+      </WrapPanel>
+      <TextBox Name="RecoveryNote" MaxLength="500" Height="56" Margin="0,5,0,0" AutomationProperties.Name="原范围内的返工说明"/>
+     </StackPanel>
+     <TextBlock Name="RecoveryPolicy" Style="{StaticResource Minor}" Margin="0,6,0,0"/>
+     <CheckBox Name="RecoveryConsent" FontSize="13" FontWeight="SemiBold" Margin="0,7,0,0">
+      <TextBlock Name="RecoveryConsentText" TextWrapping="Wrap"/>
+     </CheckBox>
+    </StackPanel>
+    <TextBox Name="RecoveryReview" IsReadOnly="True" BorderThickness="0" Background="#F7F9FE" Padding="12,8" TextBlock.LineHeight="21" AutomationProperties.Name="任务、回报、复核证据与原授权范围"/>
+   </DockPanel>
   </Grid>
   <Border Grid.Row="2" BorderBrush="#E1E8F6" BorderThickness="0,1,0,0" Padding="22,11,22,13">
    <StackPanel>
@@ -151,6 +183,8 @@
      <StackPanel DockPanel.Dock="Right" VerticalAlignment="Center" Orientation="Horizontal">
       <Button Name="Pause" Content="暂停" Margin="8,0,0,0" Visibility="Collapsed"/>
       <Button Name="Stop" Content="停止并撤权" Foreground="#AA332D" Background="#FDEDE9" Margin="8,0,0,0" Visibility="Collapsed"/>
+      <Button Name="OpenRecovery" Content="处理受阻任务" Background="#3456CD" Foreground="White" Margin="8,0,0,0" Visibility="Collapsed"/>
+      <Button Name="ConfirmRecovery" Background="#3456CD" Foreground="White" Margin="8,0,0,0" Visibility="Collapsed"/>
       <Button Name="Accept" Content="确认验收" Background="#107659" Foreground="White" Margin="8,0,0,0" Visibility="Collapsed"/>
       <Button Name="New" Content="新项目" Margin="8,0,0,0" Visibility="Collapsed"/>
       <Button Name="Start" Content="启动项目" Margin="8,0,0,0" Background="#3456CD" Foreground="White" Padding="20,11"/>

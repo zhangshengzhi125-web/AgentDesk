@@ -103,6 +103,125 @@ public static class ProjectChecks {
       w.Close();
       Console.WriteLine("PASS: scoped Codex development, read-only peer, independent grant resets, registration help and compact layout");
     }
+    static void Recovery(){
+      var p=new ProjectWindow("开发分页，复核空列表与末页行为。");
+      var w=p.Window;
+      Func<string,ComboBox> select=k=>(ComboBox)w.FindName(k);
+      Func<string,TextBox> edit=k=>(TextBox)w.FindName(k);
+      Func<string,Button> button=k=>(Button)w.FindName(k);
+      Func<string,CheckBox> check=k=>(CheckBox)w.FindName(k);
+      Func<string,bool> visible=k=>((FrameworkElement)w.FindName(k)).Visibility==Visibility.Visible;
+      Action<string> click=k=>button(k).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+      var lead=new {side="codex",id="11111111-1111-4111-8111-111111123456",title="Codex · 总体设计 · 123456"};
+      var route=new {provider="示例服务",model="开发模型"};
+      var a=new {side="dsh",id="session-aaaa11",title="DSH · 分页开发 · aaaa11",route};
+      var b=new {side="dsh",id="session-bbbb22",title="DSH · 复核窗口 · bbbb22",route};
+      var options=Row(new {supportsRecovery=true,supportsCodexMembers=true,maxMembers=7,maxParallel=4,items=new object[]{lead,a,b}});
+      p.Render(Row(new {state="idle"}));p.Catalog(options);
+      select("Lead").SelectedIndex=0;select("A").SelectedIndex=1;select("B").SelectedIndex=2;
+      edit("Scope").Text="只改示例目录的分页模块和测试。遇到权限不足立即停线。";
+      edit("Criteria").Text="分页测试和边界测试均通过。";
+      var consent=check("Consent");var auto=check("LeadAuto");var independent=check("Independent");
+      Check(visible("RecoverySetup")&&auto.IsChecked.Value&&!independent.IsChecked.Value,"default automatic coordination and opt-in independent work");
+      consent.IsChecked=true;
+      var managed=Row(p.StartRequest());
+      Check(managed.Str("action")=="startManaged"&&(bool)managed.Get("leadAuto")&&!(bool)managed.Get("independent")&&
+        p.Confirmation().Contains("协调方自动介入")&&p.Confirmation().Contains("1–3")&&p.Confirmation().Contains(edit("Scope").Text)&&
+        p.Confirmation().Contains(edit("Criteria").Text),"coordinator policy, scope and acceptance criteria before launch");
+      independent.IsChecked=true;
+      Check(!consent.IsChecked.Value,"independence resets consent");
+      consent.IsChecked=true;
+      Check(Row(p.StartRequest()).Str("action")=="startIndependent"&&(bool)Row(p.StartRequest()).Get("leadAuto")&&
+        (int)Row(p.StartRequest()).Get("parallel")==1&&p.Confirmation().Contains("无依赖任务"),"independent rules even in serial mode");
+      auto.IsChecked=false;
+      Check(!consent.IsChecked.Value,"lead policy change invalidates consent");
+      select("Parallel").SelectedItem=2;
+      p.Catalog(options);consent.IsChecked=true;
+      var modes=Row(p.StartRequest());
+      Check(!auto.IsChecked.Value&&(bool)modes.Get("independent")&&!(bool)modes.Get("leadAuto")&&(int)modes.Get("parallel")==2,"independent mode with optional coordination preserved on refresh");
+      independent.IsChecked=false;consent.IsChecked=true;
+      var original=Row(p.StartRequest());
+      Check(original.Str("action")=="startParallel"&&!original.ContainsKey("leadAuto")&&!original.ContainsKey("independent"),"opt out preserves legacy protocol");
+      auto.IsChecked=true;independent.IsChecked=true;
+      var setup=(ScrollViewer)w.FindName("Setup");
+      Render(w,870,585,"project-coordinator-compact");
+      setup.ScrollToEnd();Render(w,870,585,"project-coordinator-controls");
+      Check(setup.VerticalOffset>0&&independent.ActualHeight>0&&button("Start").ActualHeight>0,"compact access to both policy controls");
+      options.Remove("supportsRecovery");p.Catalog(options);
+      Check(!visible("RecoverySetup")&&!auto.IsChecked.Value&&!independent.IsChecked.Value&&!consent.IsChecked.Value,"downgrade resets policies");
+      const string id="33333333-3333-4333-8333-333333123abc";
+      var duty=ProjectWindow.Standby("codex",lead.id,id,lead:true,leadAuto:true,independent:true);
+      Check(duty.Contains("bridge_review")&&duty.Contains("追加")&&duty.Contains("依赖")&&duty.Contains("不改派")&&!duty.Contains("bridge_project_work"),"text-only coordinator receives policy");
+      var snapshot=Row(new {state="blocked",id,revision=10,goal=edit("Goal").Text,scope=edit("Scope").Text,
+        criteria=edit("Criteria").Text,limit=4,retries=1,independent=true,leadAuto=false,members=new {lead,a,b},
+        stage="已停线",note="第 2 单未通过复核。请核对执行回报和证据。",current=2,
+        recovery=new {retry=new[]{2},advance=new[]{3}},active=new object[0],
+        items=new object[]{
+          new {title="空列表",owner="a",reviewer="b",batch=1,state="复核通过",attempt=1,report="空列表通过",review="通过",dependsOn=new int[0],paths=new string[0]},
+          new {title="末页边界",owner="a",reviewer="b",batch=2,state="已挂起",attempt=3,extraRetries=1,
+            report="末页测试仍失败",review="缺少末页证据",dependsOn=new[]{1},paths=new[]{"src/page.mjs"},recoveryNote="补齐原测试",
+            history=new[]{new {attempt=1,report="初次回报",review="需要补证据"}},
+            coordination=new[]{new {attempt=2,decision="add",extra=1,reason="缺少测试记录"}}},
+          new {title="独立统计",owner="b",reviewer="a",batch=3,state="待执行",attempt=0,dependsOn=new int[0],paths=new[]{"src/stats.mjs"}}}});
+      p.Render(snapshot);
+      Check(visible("OpenRecovery")&&button("Stop").IsEnabled&&!visible("DutyLead")&&!visible("ConfirmRecovery"),"blocked project waits for explicit recovery");
+      string record=p.Record();
+      Check(new[]{"依赖 第 1 单","初次回报","需要补证据","补齐原测试","缺少测试记录","追加并返工","累计追加返工 1 次","禁止写入文件"}.All(record.Contains),"complete export of dependencies, decisions, notes and retries");
+      Render(w,870,585,"project-blocked-compact");
+      click("OpenRecovery");
+      var choice=select("RecoveryChoice");var extra=select("ExtraRetries");var confirm=check("RecoveryConsent");
+      Check(visible("RecoveryPanel")&&choice.Items.Count==3&&!visible("RetryFields")&&!visible("RecoveryConsent")&&
+        button("ConfirmRecovery").IsEnabled&&button("Stop").IsEnabled,"explicit coordinator action needs no quota prompt");
+      var coordinate=p.RecoveryRequest();
+      Check(coordinate.Str("action")=="coordinate"&&(int)coordinate.Get("index")==2&&(int)coordinate.Get("revision")==10&&
+        coordinate.Str("id")==id&&(bool)coordinate.Get("confirmed")&&!coordinate.ContainsKey("extra"),"revision-scoped coordination");
+      Render(w,994,723,"project-coordinate");
+      choice.SelectedIndex=1;
+      Check(visible("RetryFields")&&!extra.Items.Contains(0)&&extra.Items.Count==3&&p.RecoveryRequest()==null&&
+        edit("RecoveryReview").Text.Contains("缺少末页证据")&&edit("RecoveryReview").Text.Contains(edit("Scope").Text),"exhausted job requires more retries and reviewed evidence");
+      edit("RecoveryNote").Text=new string('测',501);confirm.IsChecked=true;
+      Check(!button("ConfirmRecovery").IsEnabled&&p.RecoveryRequest()==null,"reject oversized recovery note");
+      edit("RecoveryNote").Text="补齐用例。\r\n重新复核。";confirm.IsChecked=true;
+      var retry=p.RecoveryRequest();
+      Check(retry.Str("action")=="recover"&&(int)retry.Get("extra")==1&&retry.Str("note")=="补齐用例。\n重新复核。"&&
+        !retry.ContainsKey("confirmIndependent"),"per-job retry request and canonical note");
+      extra.SelectedItem=3;Check(!confirm.IsChecked.Value&&p.RecoveryRequest()==null,"extra attempts invalidate consent");
+      confirm.IsChecked=true;edit("RecoveryNote").AppendText(" ");Check(!confirm.IsChecked.Value,"note change invalidates consent");
+      Render(w,870,585,"project-recovery-compact");
+      Check(edit("RecoveryReview").ActualHeight>=70&&button("ConfirmRecovery").ActualHeight>0,"recovery evidence visible at minimum size");
+      choice.SelectedIndex=2;
+      Check(!visible("RetryFields")&&edit("RecoveryNote").Text==""&&p.RecoveryRequest()==null,"selection clears permissions and notes");
+      confirm.IsChecked=true;
+      var advance=p.RecoveryRequest();
+      Check(advance.Str("action")=="advance"&&(bool)advance.Get("confirmIndependent")&&(int)advance.Get("index")==3&&
+        !advance.ContainsKey("extra")&&!advance.ContainsKey("note"),"explicit independent confirmation for one task");
+      Render(w,870,585,"project-advance-compact");
+      p.Render(Row(snapshot));Check(p.RecoveryRequest()!=null,"unchanged event preserves selection");
+      snapshot["revision"]=11;snapshot["retries"]=2;p.Render(Row(snapshot));
+      Check(!visible("RecoveryPanel")&&!confirm.IsChecked.Value&&p.RecoveryRequest()==null,"stale revision invalidates recovery");
+      click("OpenRecovery");choice.SelectedIndex=1;
+      Check((int)extra.SelectedItem==0&&extra.Items.Count==4,"remaining budget allows no new quota");
+      click("BackRecovery");Check(visible("Tracking")&&p.RecoveryRequest()==null,"return without submitting");
+      snapshot["active"]=new[]{Row(new {index=2,role="a"})};p.Render(Row(snapshot));
+      Check(!visible("OpenRecovery"),"no recovery with pending execution");
+      snapshot["active"]=new object[0];p.Render(Row(snapshot));click("OpenRecovery");
+      var resumed=Row(snapshot);
+      resumed["state"]="waiting";resumed["leadAuto"]=true;resumed["seats"]=new[]{"lead","a","b"};
+      resumed["members"]=Row(new {lead,a,b,c=new {side="grok",id="desktop-sample",title="Grok · 已通过任务成员"}});
+      resumed["items"]=new object[]{
+        Row(new {owner="c",reviewer="a",state="复核通过",attempt=1,batch=1}),
+        Row(new {owner="a",reviewer="b",state="待返工",attempt=3,batch=2})};
+      p.Render(resumed);
+      Check(visible("DutyLead")&&!visible("DutyC")&&!visible("RecoveryPanel")&&p.Record().Contains("协调方自动介入"),"old member with only completed assignments needs no invitation");
+      resumed["leadAuto"]=false;resumed["seats"]=new[]{"a","b"};
+      p.Render(Row(resumed));
+      Check(!visible("DutyLead")&&!visible("DutyC"),"isolated advance invites only assigned executor and reviewer");
+      p.Render(Row(snapshot));click("OpenRecovery");
+      snapshot["state"]="stopped";p.Render(Row(snapshot));
+      Check(!visible("OpenRecovery")&&!visible("RecoveryPanel")&&!button("ConfirmRecovery").IsEnabled&&p.RecoveryRequest()==null,"revocation invalidates even cached choices");
+      w.Close();
+      Console.WriteLine("PASS: policy defaults, legacy downgrade, blocked project recovery, single-task advance, coordinator decision and stale state");
+    }
     public static void Run(){
       // Do not show or raise Loaded. These fixtures never open a live service.
       var p=new ProjectWindow("修复分页与任务统计，提交两份测试报告。");
@@ -293,5 +412,6 @@ public static class ProjectChecks {
       w.Close();
       Console.WriteLine("PASS: project roles, consent invalidation, project-scoped standby, event selection, manual acceptance and service reset");
       CodexMembers();
+      Recovery();
     }
 }

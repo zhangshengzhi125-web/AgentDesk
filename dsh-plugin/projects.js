@@ -1,10 +1,10 @@
 import {randomUUID} from 'node:crypto'
 import {isAbsolute} from 'node:path'
 import {fail,PublicError} from './codex.js'
-import {parsePlan,parseReview,makePrompt,memberKeys,canDevelop,maxMembers,maxParallel} from './project-format.js'
+import {parsePlan,parseReview,parseIntervention,allowance,makePrompt,memberKeys,canDevelop,maxMembers,maxParallel} from './project-format.js'
 
 const roleName=role=>role==='lead'?'协调方':'窗口 '+role.toUpperCase()
-const stageName={plan:'拆分计划',implement:'开发',review:'交叉复核',summary:'交付总结'}
+const stageName={plan:'拆分计划',implement:'开发',review:'交叉复核',intervene:'协调介入',summary:'交付总结'}
 const isLive=p=>p&&['waiting','running','paused'].includes(p.state)
 const same=(m,side,id)=>m.side===side&&m.id===id
 const inRange=(v,min,max)=>Number.isInteger(v)&&v>=min&&v<=max
@@ -19,6 +19,24 @@ const location=(s,label)=>{
 }
 const model=v=>v?.provider&&v?.model?{provider:v.provider,model:v.model}:null
 const clipped=(s,n)=>s.length<=n?s:s.slice(0,n-1).replace(/[\uD800-\uDBFF]$/,'')+'…'
+const passed=item=>item.state==='复核通过'
+const held=item=>['已挂起','未通过'].includes(item.state)
+const readyDeps=(p,item)=>p.independent&&item.dependsOn.every(i=>passed(p.items[i-1]))
+const paths=item=>(item.paths||[]).map(s=>s.normalize('NFKC').toUpperCase()+'/')
+function recoveryOptions(p){
+  const retry=[],advance=[]
+  if(p.state==='blocked'&&p.recoverable&&p.steps.size===0){
+    for(const [i,item] of p.items.entries()){
+      if(held(item))retry.push(i+1)
+      if(item.state!=='待执行'||item.attempt!==0)continue
+      // A person can attest to missing legacy dependencies, never override
+      // a declared prerequisite or a known overlap with unfinished work.
+      if(p.independent?readyDeps(p,item):!p.items.slice(0,i).some(other=>!passed(other)&&
+        paths(item).some(a=>paths(other).some(b=>a.startsWith(b)||b.startsWith(a)))))advance.push(i+1)
+    }
+  }
+  return {retry,advance}
+}
 
 // One desktop-authorized project at a time, never inferred from a discussion.
 // Every concurrent task must match its own in-memory seat reservation.
@@ -27,12 +45,13 @@ export class Projects {
   constructor(b){this.b=b}
   reserved(side,id,projectId){
     const p=this.current
-    return !!isLive(p)&&p.id!==projectId&&Object.values(p.members).some(m=>same(m,side,id))
+    return !!isLive(p)&&p.id!==projectId&&(p.seats||Object.keys(p.members)).some(k=>same(p.members[k],side,id))
   }
   canWait(id,side,target,request){
     const p=this.current
     const member=p?.id===id&&Object.values(p.members).find(m=>same(m,side,target))
     if(!member)fail('项目编号或值守窗口不匹配。')
+    if(p.seats&&!p.seats.some(k=>p.members[k]===member))return false
     // A wait must repeat exactly the per-member scope chosen on the desktop.
     // The in-process completion check has no incoming standby request.
     if(request&&(Object.hasOwn(request,'development_scope')!==Object.hasOwn(member,'development_scope')||
@@ -46,9 +65,9 @@ export class Projects {
   }
   status(){
     if(!this.current)return {state:'idle',revision:0}
-    const {abort,steps,...snapshot}=this.current
+    const {abort,steps,recoverable,...snapshot}=this.current
     const active=[...steps.values()].map(({index,role,kind,stage,waiting,task_id})=>({index,role,kind,stage,waiting,task_id}))
-    return structuredClone({...snapshot,active})
+    return structuredClone({...snapshot,active,...(recoverable&&{recovery:recoveryOptions(this.current)})})
   }
   async options(keep=[]){
     const [dsh,codex]=await Promise.all([this.b.dshRows(true),this.b.codex.list(true,keep).catch(()=>[])])
@@ -64,7 +83,7 @@ export class Projects {
     append('dsh',dsh.slice(0,200))
     append('grok',this.b.grok.local.values())
     append('codex',codex)
-    return {items,maxMembers,maxParallel,supportsCodexMembers:true}
+    return {items,maxMembers,maxParallel,supportsCodexMembers:true,supportsRecovery:true}
   }
   update(p,note,task_id,display=note){
     p.revision++
@@ -74,13 +93,14 @@ export class Projects {
     }
     this.b.meeting.changed()
   }
-  close(p,state,note){
+  close(p,state,note,recoverable=false){
     // Stopping after a block adds one event, but the desktop still needs both causes.
     const priorBlock=state==='stopped'&&p.state==='blocked'?p.note:null
     p.state=state
+    p.recoverable=recoverable&&state==='blocked'&&!p.steps.size&&p.items.some(held)
     p.stage={blocked:'已停线',stopped:'已停止',accepted:'已验收',review:'等待人工验收'}[state]
     for(const item of p.items){
-      if(['开发中','复核中','返工中','待复核','待返工'].includes(item.state))item.state=p.stage
+      if(['开发中','复核中','返工中','待复核','待返工','待协调'].includes(item.state))item.state=p.stage
     }
     p.abort.abort()
     for(const step of p.steps.values()){
@@ -115,7 +135,13 @@ export class Projects {
     const workers=memberKeys(q.members)
     const roles=['lead',...workers]
     const developers=workers.filter(k=>canDevelop(q.members[k])).length
-    if(q.action==='startParallel'?!inRange(p.parallel,2,Math.min(maxParallel,developers,q.limit)):p.parallel!==1)
+    p.independent=q.action==='startIndependent'
+    p.leadAuto=q.leadAuto===true
+    if(q.independent!==undefined&&q.independent!==p.independent||p.independent&&q.independent!==true||
+       q.leadAuto!==undefined&&typeof q.leadAuto!=='boolean'||!p.independent&&p.leadAuto!==(q.action==='startManaged'))
+      fail('请核对协调介入和独立推进选项。')
+    const min=q.action==='startParallel'?2:1
+    if(!inRange(p.parallel,min,p.independent||p.leadAuto||min===2?Math.min(maxParallel,developers,q.limit):1))
       fail('请确认并行上限，不能超过执行成员数、拆单上限或 '+maxParallel+' 单。')
     if(q.action==='startGroup'&&roles.length<4)fail('项目成员不完整，请刷新并重新确认。')
     const requested=roles.map(k=>q.members[k])
@@ -138,19 +164,79 @@ export class Projects {
           ...(development_scope!==undefined&&{development_scope})}
       }
       if(this.disposed||this.current!==previous)fail('服务或项目已变化，请刷新。')
-      for(const {side,id} of Object.values(p.members)){
-        this.b.meeting.ensureFree(side,id)
-        if(side==='grok'&&!this.b.grok.local.get(id)?.code)fail('请先重新登记 Grok。')
-        if(this.b.tasks.backlog(id).length||this.b.wake.pending.has(id)||this.b.wake.sinks.has(id)||
-           [...this.b.tasks.grants.values()].some(g=>same(g,side,id)||g.from===side&&g.source===id))
-          fail('所选成员仍有排队、值守、监听或派单授权。请先在任务窗口核对。')
-      }
+      this.ensureAvailable(Object.values(p.members))
       makePrompt(p,'plan')
       this.current=p
       this.update(p,'已授权 '+roles.length+' 个窗口参与项目，等待协调窗口拆分任务。')
-      this.run(p).catch(e=>{
-        if(this.current===p&&isLive(p))this.close(p,'blocked',e instanceof PublicError?e.message:'本步未能确认，已停止后续投递，请核对原任务。')
-      })
+      this.launch(p,this.run(p))
+      return this.status()
+    }finally{this.starting=false}
+  }
+  ensureAvailable(members){
+    for(const {side,id} of members){
+      this.b.meeting.ensureFree(side,id)
+      if(side==='grok'&&(!this.b.grok.local.get(id)?.code||!this.b.tasks.inbox.ready))
+        fail('原 Grok 登记或小格接口不可用。')
+      if(this.b.tasks.backlog(id).length||this.b.wake.pending.has(id)||this.b.wake.sinks.has(id)||
+         [...this.b.tasks.grants.values()].some(g=>same(g,side,id)||g.from===side&&g.source===id))
+        fail('所选成员仍有排队、值守、监听或派单授权。请先在任务窗口核对。')
+    }
+  }
+  launch(p,work){
+    work.catch(e=>{
+      if(this.current===p&&isLive(p))this.close(p,'blocked',e instanceof PublicError?e.message:'本步未能确认，已停止后续投递，请核对原任务。')
+    })
+  }
+  async reopen(previous,q){
+    const {action,index,revision,confirmed}=q
+    const keys=['op','action','client','id','revision','index','confirmed']
+    const single=action==='advance',lead=action==='coordinate'
+    if(single)keys.push('confirmIndependent')
+    if(action==='recover')keys.push('extra','note')
+    const allowed=recoveryOptions(previous)
+    const eligible=single?allowed.advance:allowed.retry
+    if(this.starting||confirmed!==true||revision!==previous.revision||!eligible.includes(index)||
+       Object.keys(q).some(k=>!keys.includes(k))||single&&q.confirmIndependent!==true)
+      fail('当前操作不可用，请重新核对项目、任务和最新复核记录。')
+    const old=previous.items[index-1]
+    let note=''
+    if(action==='recover'){
+      if(!inRange(q.extra,0,3)||allowance(previous,old)+q.extra<1)fail('请核对本项剩余返工额度，单次可追加 0 至 3 次。')
+      if(q.note!==undefined&&q.note!=='')note=input(q.note,500,'本项返工说明')
+    }
+    this.starting=true
+    try{
+      const seats=new Set(single&&!previous.leadAuto?[]:['lead'])
+      for(const item of previous.items){
+        if(item!==old&&(single||item.state!=='待执行'))continue
+        seats.add(item.owner);seats.add(item.reviewer)
+      }
+      const members=[...seats].map(k=>previous.members[k])
+      const {items}=await this.options(members.filter(m=>m.side==='codex').map(m=>m.id))
+      for(const role of seats){
+        const {side,id,route}=previous.members[role]
+        if(!items.some(m=>same(m,side,id)))fail(roleName(role)+'的原会话不可用，未改派。')
+        if(side==='dsh')await this.b.work.guard(id,route)
+      }
+      if(this.disposed||previous!==this.current||previous.state!=='blocked'||previous.revision!==revision)
+        fail('项目或授权已变化，请刷新。')
+      this.ensureAvailable(members)
+      // Keep the plan and evidence, never a previous wait, ticket or live step.
+      const p={...previous,abort:new AbortController(),steps:new Map(),items:structuredClone(previous.items),
+        events:previous.events.slice(),state:'running',current:index,batch:old.batch,seats:[...seats],
+        recoverable:false,leadAuto:lead||previous.leadAuto}
+      const item=p.items[index-1]
+      if(lead)item.state='待协调'
+      if(action==='recover'){
+        item.extraRetries=(item.extraRetries||0)+q.extra
+        item.recoveryNote=note
+        item.state='待返工'
+        makePrompt(p,'implement')
+      }
+      this.current=p
+      this.update(p,'第 '+index+' 项，'+(single?'本人已确认独立，单独执行并复核。':lead?'本人交原协调方决定后续处理。':
+        '本人确认返工，本项追加 '+q.extra+' 次。'+note))
+      this.launch(p,this.drive(p,single?index:0,lead?index:0))
       return this.status()
     }finally{this.starting=false}
   }
@@ -158,9 +244,10 @@ export class Projects {
     if(q.action==='options')return this.options()
     if(q.action==='status')return this.status()
     // Older services must reject an expanded roster instead of silently using A and B.
-    if(['start','startGroup','startParallel'].includes(q.action))return this.start(q)
+    if(['start','startGroup','startParallel','startManaged','startIndependent'].includes(q.action))return this.start(q)
     const p=this.current
     if(!p||p.id!==q.id)fail('项目已变化，请刷新。')
+    if(['recover','advance','coordinate'].includes(q.action))return this.reopen(p,q)
     if(q.action==='pause'&&['running','waiting'].includes(p.state)){
       p.state='paused';this.update(p,'暂停后续投递，已发出的任务仍可能完成。')
     }else if(q.action==='resume'&&p.state==='paused'){
@@ -281,6 +368,11 @@ export class Projects {
           p.abort.signal.throwIfAborted()
           const item=p.items[index-1]
           if(kind==='implement'){
+            if(allowance(p,item)<1)fail('本项返工额度不足，已停止派单。')
+            if(item.attempt){
+              const {attempt,report,review}=item
+              ;(item.history??=[]).push({attempt,report,review})
+            }
             item.attempt++
             item.state=item.attempt>1?'返工中':'开发中'
             const report=await this.issue(p,kind,role,index)
@@ -294,15 +386,20 @@ export class Projects {
             p.abort.signal.throwIfAborted()
             const verdict=parseReview(result)
             item.review=verdict.reason
+            if(item.review.startsWith('【阻塞】'))fail('第 '+index+' 项复核停线。'+item.review)
             if(verdict.decision==='pass'){
               item.state='复核通过'
               this.update(p,'第 '+index+' 项复核通过。')
-            }else{
-              item.state='未通过'
-              if(verdict.decision==='blocked')fail('第 '+index+' 项复核停线。'+item.review)
-              if(item.attempt>p.retries)fail('第 '+index+' 项已达返工上限。'+item.review)
+            }else if(p.leadAuto){
+              const repeat=item.history?.some(h=>h.report===item.report&&h.review===item.review)
+              item.state=repeat?'已挂起':'待协调'
+              this.update(p,'第 '+index+' 项'+(repeat?'执行回报和复核意见重复，已挂起。':'待协调。')+item.review)
+            }else if(verdict.decision==='rework'&&allowance(p,item)>0){
               item.state='待返工'
               this.update(p,'第 '+index+' 项退回原执行方。'+clipped(item.review,260))
+            }else{
+              item.state=p.independent?'已挂起':'未通过'
+              this.update(p,'第 '+index+' 项'+(verdict.decision==='blocked'?'复核未通过。':'已达返工上限。')+item.review)
             }
           }
         }
@@ -317,29 +414,65 @@ export class Projects {
   async run(p){
     const reply=await this.issue(p,'plan','lead')
     p.abort.signal.throwIfAborted()
-    const plan=parsePlan(reply,p.limit,memberKeys(p.members),p.parallel)
+    const plan=parsePlan(reply,p.limit,memberKeys(p.members),p.parallel,p.independent)
     // Reject the whole plan before the first dispatch, including later batches.
     if(plan.some(item=>!canDevelop(p.members[item.owner])))fail('计划将仅文字复核的 Codex 成员指定为执行方，已停止派单。')
-    const batches=new Map()
     p.items=plan.map((x,i)=>{
       const batch=p.parallel===1?i+1:x.batch
-      if(!batches.has(batch))batches.set(batch,[])
-      batches.get(batch).push(i+1)
       return {...x,batch,attempt:0,report:'',review:'',state:'待执行'}
     })
-    this.update(p,'已拆分 '+plan.length+' 项，'+(p.parallel===1?'将依次开发和交叉复核。':'分 '+batches.size+' 批，每批最多 '+p.parallel+' 单。'))
-    for(const [batch,indices] of batches){
+    this.update(p,'已拆分 '+plan.length+' 项，'+(p.parallel===1?'将依次开发和交叉复核。':'分 '+p.items.at(-1).batch+' 批，每批最多 '+p.parallel+' 单。'))
+    await this.drive(p)
+  }
+  async intervene(p,index){
+    await this.unpaused(p)
+    const item=p.items[index-1]
+    if(item.state!=='待协调'||p.steps.size)fail('该项暂不可协调。')
+    const response=await this.issue(p,'intervene','lead',index)
+    await this.unpaused(p)
+    const {decision,extra,reason}=parseIntervention(response,allowance(p,item))
+    ;(item.coordination??=[]).push({attempt:item.attempt,decision,extra,reason})
+    if(decision==='hold')item.state='已挂起'
+    else{
+      item.extraRetries=(item.extraRetries||0)+extra
+      item.recoveryNote=reason
+      item.state='待返工'
+    }
+    this.update(p,'第 '+index+' 项，协调方决定'+(decision==='hold'?'挂起':extra?'追加 '+extra+' 次并返工':'返工')+'。'+reason)
+  }
+  async drive(p,only=0,coordinate=0){
+    if(coordinate)await this.intervene(p,coordinate)
+    for(let batch=1;batch<=p.items.at(-1).batch;batch++){
       await this.unpaused(p)
       p.abort.signal.throwIfAborted()
+      let remaining=[]
+      for(const [i,item] of p.items.entries()){
+        if(item.batch!==batch||only&&i+1!==only)continue
+        if(item.state==='待返工'||item.state==='待执行'&&(only||readyDeps(p,item)||
+            !p.independent&&p.items.every(x=>x.batch>=batch||passed(x))))remaining.push(i+1)
+      }
+      if(!remaining.length)continue
       p.batch=batch
-      let remaining=indices
       while(remaining.length){
         await this.phase(p,remaining,'implement')
         await this.phase(p,remaining,'review')
+        for(const i of remaining)if(p.items[i-1].state==='待协调')await this.intervene(p,i)
         remaining=remaining.filter(i=>p.items[i-1].state==='待返工')
       }
     }
     await this.unpaused(p)
+    if(!p.items.every(passed)){
+      const pending=p.items.map((item,i)=>held(item)?i+1:0).filter(Boolean)
+      if(!pending.length)fail('任务进度存在缺口，请核对计划。')
+      const first=p.items[pending[0]-1]
+      const last=first.coordination?.at(-1)
+      const reason=last?.decision==='hold'&&last.attempt===first.attempt?last.reason:
+        p.leadAuto&&first.history?.some(h=>h.report===first.report&&h.review===first.review)?
+          '执行回报和复核意见重复，已挂起。'+first.review:first.review
+      this.close(p,'blocked','第 '+pending.join('、')+' 项待处理。已保留通过项，尚未提交验收。'+
+        clipped(reason,500),true)
+      return
+    }
     const summary=await this.issue(p,'summary','lead')
     await this.unpaused(p)
     p.abort.signal.throwIfAborted()

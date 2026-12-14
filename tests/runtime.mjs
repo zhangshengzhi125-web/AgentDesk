@@ -236,7 +236,7 @@ async function checkMcp() {
       const finished=await notified(()=>call('meeting',{action:'status'}),v=>v.state!=='running')
       assert.equal(finished.count,4)
       assert.equal(new Set(finished.log.map(r=>r.messageId)).size,4)
-      assert.equal(finished.loadedVersion,'4.8.3')
+      assert.equal(finished.loadedVersion,'4.9.0')
       console.log('PASS: local monitor, two notifications, four unique statements, real DSH host, simulated Grok responder')
       const info=await call('read',{id:window_id})
       const task_id=randomUUID()
@@ -372,11 +372,11 @@ try {
         ['返工','已补测末页'],['交叉复核','{"decision":"pass","reason":"复验通过"}'],['项目总结','验收材料已齐备']]
       const project=(action,extra={})=>call('project',{action,...extra})
       const seat=(id,route)=>({side:'dsh',id,route})
-      const runProject=async(action,members,limit,parallel)=>{
+      const runProject=async(action,members,limit,parallel,opts={})=>{
         const stages=script.map(r=>r[0])
         checkedStages.length=0
         const begin=await project(action,{confirmed:true,goal:'隔离分页复核',scope:'仅测试数据',criteria:'末页验证通过',
-          members,limit,retries:1,parallel})
+          members,limit,retries:1,parallel,...opts})
         assert.ok(begin.ok,begin.error)
         const sock=net.createConnection('\\\\.\\pipe\\'+name,()=>sock.write(JSON.stringify({op:'subscribe',client:'desktop',owner:randomUUID()})+'\n'))
         sock.setTimeout(35000,()=>sock.destroy(Error('project events timed out')))
@@ -396,6 +396,16 @@ try {
       const members={lead:seat(same.id,route),a:seat(a.id,before),b:seat(id,route)}
       assert.equal((await runProject('start',members,1)).items[0].attempt,2)
       console.log('PASS: project across three isolated DSH sessions, one repair, peer review, summary and manual acceptance')
+      script=[['拆分计划',JSON.stringify({items:[{title:'页码',task:'检查末页',owner:'a',reviewer:'b',paths:[],dependsOn:[]}]})],
+        ['执行','已检查首页'],['交叉复核','{"decision":"blocked","reason":"缺少末页验证"}'],
+        ['协调介入','{"decision":"add","extra":1,"reason":"补齐末页验证，无需改动文件"}'],
+        ['返工','已补测末页'],['交叉复核','{"decision":"pass","reason":"复验通过"}'],['项目总结','验收材料已齐备']]
+      const resolved=await runProject('startIndependent',members,1,1,{retries:0,independent:true,leadAuto:true})
+      assert.equal(resolved.items[0].coordination[0].decision,'add')
+      assert.equal(resolved.items[0].extraRetries,1)
+      assert.equal(resolved.items[0].history[0].review,'缺少末页验证')
+      assert.equal(resolved.items[0].attempt,2)
+      console.log('PASS: coordinator adds one repair after blocked verdict in isolated DSH, retaining old evidence')
       for(const key of 'cdefg'){
         const slot=await work('create',{workspaceId,title:'隔离窗口 '+key,route})
         assert.ok(slot.ok,slot.error)
