@@ -53,9 +53,19 @@ $settings=@{codex=$cli;grok=$grok}
 $spec = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'tools\xiaoge.json') -Raw -Encoding UTF8 | ConvertFrom-Json)
 $python = Get-Command 'python.exe' -All -CommandType Application -ErrorAction SilentlyContinue | Where-Object {$_.Source -notmatch '\\WindowsApps\\'} | Select-Object -First 1
 if ($env:AGENTDESK_XIAOGE_SCRIPT) { $spec.script=$env:AGENTDESK_XIAOGE_SCRIPT }
-if ($python -and $spec.script -and (Test-Path -LiteralPath $spec.script -PathType Leaf) -and (Get-FileHash -LiteralPath $spec.script).Hash -eq $spec.sha256) {
-    $settings.xiaoge = @{script=$spec.script;python=$python.Source}
-    Write-Host 'Xiaoge local inbox adapter checked. No task has been submitted.'
+if ($spec.script) {
+    $digest = if ($python -and (Test-Path -LiteralPath $spec.script -PathType Leaf)) {
+        (Get-FileHash -LiteralPath $spec.script -Algorithm SHA256).Hash.ToLowerInvariant()
+    }
+    if ($digest -and $digest -in @($spec.sha256, $spec.legacySha256)) {
+        $settings.xiaoge = @{script=$spec.script;python=$python.Source;sha256=$digest}
+        if ($digest -eq $spec.legacySha256) {
+            Write-Warning 'Legacy Xiaoge script detected. Explicit prohibitions may block reviews. See tools/update-xiaoge.py before upgrading.'
+        }
+        Write-Host 'Xiaoge local inbox adapter checked. No task has been submitted.'
+    } else {
+        Write-Warning 'Xiaoge was not configured. Check Python, the script path and the supported SHA-256 digests.'
+    }
 }
 [IO.File]::WriteAllText((Join-Path $package 'local.json'),($settings|ConvertTo-Json),$utf8)
 if (!(Test-Path -LiteralPath $entry)) {

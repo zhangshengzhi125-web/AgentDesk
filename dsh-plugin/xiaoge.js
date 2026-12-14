@@ -6,7 +6,10 @@ import {fileDigest} from './ledger.js'
 import {fail} from './codex.js'
 
 const run=promisify(execFile)
-const reviewed='9ec48bce3b386148c8c000a18755f3e4670b21d8ff798a28c194fb5c09af389c'
+const reviewed=new Set([
+  '32fb53219ebeb8cd06bc6dd2e543430299394e70e77051ccf3de19683a1fe0a4',
+  '9ec48bce3b386148c8c000a18755f3e4670b21d8ff798a28c194fb5c09af389c'
+])
 const pattern=/^t\d{14}[0-9a-f]{4}$/
 function config(){
   try{return JSON.parse(readFileSync(new URL('./local.json',import.meta.url),'utf8').replace(/^\uFEFF/,'')).xiaoge}catch{}
@@ -26,7 +29,10 @@ export class Xiaoge {
   async call(op,args,check=()=>true){
     const cfg=this.config
     if(!this.ready||!isAbsolute(cfg.python)||basename(cfg.python).toLowerCase()!=='python.exe'||
-       !isAbsolute(cfg.script)||basename(cfg.script)!=='xiaoge_inbox.py'||await fileDigest(cfg.script).catch(()=>null)!==reviewed)
+       !isAbsolute(cfg.script)||basename(cfg.script)!=='xiaoge_inbox.py')
+      fail('小格接口缺失或版本发生变化，请重新核对，未调用。')
+    const digest=await fileDigest(cfg.script).catch(()=>null)
+    if(!reviewed.has(digest)||(cfg.sha256!==undefined&&digest!==cfg.sha256))
       fail('小格接口缺失或版本发生变化，请重新核对，未调用。')
     if(!check())fail('授权已撤销，未继续提交。')
     let item

@@ -545,9 +545,61 @@ await scenario('A fourth window can join as Grok under a Codex coordinator and e
   await summarize('Team verified')
   const final=await state('review')
   assert.deepEqual(final.items.map(i=>i.reviewer),['c','b'])
+  assert.equal(final.events.filter(e=>e.text.includes('已交工作台，等待小格确认')).length,2)
+  assert.equal(final.events.filter(e=>e.text.includes('小格已确认，已通知 Grok 领取')).length,2)
+  assert.equal(final.events.filter(e=>e.text.includes('Grok 已领取，等待回报')).length,2)
   assert.equal((await good(closing)).next,'stop')
   counts(6)
 })
+
+for(const [name,response,blocked] of [
+  ['Explicit inbox block',{status:'blocked',needs_zhang:false},true],
+  ['Approval required on an open inbox item',{status:'open',needs_zhang:true},true],
+  ['Long inbox reason',{status:'blocked',block_reason:'需另行核对权限'+'。'.repeat(720)},true],
+  ['Unrecognized inbox status',{status:'pending',needs_zhang:false},false],
+  ['Malformed external reference',{status:'blocked',id:'invalid-ref'},true]
+]){
+  await scenario(name+' preserves the first review failure after withdrawal without claiming or retrying',async({
+    bridge,seats,grok,start,arm,reply,state,wait,project,delivered
+  })=>{
+    const external='t202501010000001abc'
+    const reason='需另行核对权限'
+    let submits=0,release
+    const receipt=new Promise(resolve=>{release=resolve})
+    bridge.tasks.inbox.submit=()=>{submits++;return receipt}
+    const {id}=await start({members:{...seats,c:grok}})
+    const pending=arm(grok,id)
+    await reply('lead',assigned(['b','c'],['a','c']))
+    await reply('b','Evidence from the original developer')
+    const before=await wait(s=>s.note.includes('已交工作台，等待小格确认'))
+    const ref=before.events.at(-1).task_id
+    assert.ok(ref)
+    assert.match(before.note,/第 1 项 · 交叉复核 · 窗口 C/)
+    release({id:external,block_reason:reason,code:'private-fixture-code',...response})
+    const halted=await state('blocked')
+    assert.equal((await good(pending)).next,'stop')
+    assert.equal(halted.note.includes('小格已拦截，未通知 Grok，任务未领取。'),blocked)
+    assert.equal(halted.note.includes(reason),blocked)
+    assert.equal(halted.note.includes('小格回执状态未确认'),!blocked)
+    assert.equal(halted.note.includes(external),!response.id)
+    assert.match(halted.note,/请核对原单和停线条款，勿重复派单/)
+    assert.doesNotMatch(halted.note,/invalid-ref|private-fixture-code/)
+    assert.equal(halted.items[0].report,'Evidence from the original developer')
+    assert.equal(halted.items[0].review,'')
+    assert.equal(halted.items[1].state,'待执行')
+    const stopped=await good(project('stop',{id}))
+    assert.equal(stopped.state,'stopped')
+    assert.equal(stopped.note,halted.note+'\n'+stopped.events.at(-1).text)
+    assert.match(stopped.note,/已撤销本项目授权/)
+    assert.equal(stopped.events.length,halted.events.length+1)
+    assert.equal(stopped.events.filter(e=>e.text.includes('核对原单和停线条款')).length,1)
+    assert.ok(!stopped.events.some(e=>e.text.includes('已通知 Grok 领取')))
+    assert.ok(!stopped.events.some(e=>e.text.includes('Grok 已领取')))
+    assert.equal(bridge.ledger.db.prepare('SELECT count(*) n FROM claims WHERE id=?').get(ref).n,0)
+    assert.equal(submits,1)
+    assert.equal(delivered.length,2)
+  })
+}
 
 for(const [name,first,second,expected,retries=0] of [
   ['Invalid coordinator output','No structured plan',null,1],

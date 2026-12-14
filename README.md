@@ -2,9 +2,13 @@
 
 在 Windows 上组织 DeepSeek Harness（DSH）、Codex 和 Grok Build 的原会话协作。可以先讨论方案，再把结论转成项目草稿。确认成员和权限后，协调窗口拆分任务，成员分批开发、交叉复核，最后由你验收。
 
-**[下载 4.8.2 Windows 版](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v4.8.2/AgentDesk-4.8.2-Windows-x64.zip)**　·　[SHA256SUMS.txt](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v4.8.2/SHA256SUMS.txt)　·　[版本说明](https://github.com/zhangshengzhi125-web/AgentDesk/releases/tag/v4.8.2)　·　[使用指南](docs/guide.md)
+**[下载 4.8.3 Windows 版](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v4.8.3/AgentDesk-4.8.3-Windows-x64.zip)**　·　[SHA256SUMS.txt](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v4.8.3/SHA256SUMS.txt)　·　[版本说明](https://github.com/zhangshengzhi125-web/AgentDesk/releases/tag/v4.8.3)　·　[使用指南](docs/guide.md)
 
-**4.8.2 可选 Codex 原会话作为项目成员。** Codex 成员默认只复核本单文字。要让它开发，请在该成员下勾选 **单独授权此成员开发和运行测试**，写明工作目录、可改文件、测试命令和停止条件。作为协调窗口时，Codex 仍只负责拆单和汇总。[查看分工示例与权限说明](docs/guide.md#让-codex-参与项目)
+**4.8.3 可追踪 Grok 项目单的领取进度。** 在项目面板的 **事件与任务编号** 中，能看到小格是否拦截、是否已通知 Grok、Grok 是否已领取。停线后再撤权仍可查看原因。遇到拦截或回执不明时，请先[核对原单](docs/guide.md#核对-grok-项目单)，不要重复派单。
+
+**使用小格的用户请注意**，旧版收件脚本可能把停止条件里的“禁止读取口令”误判为读取要求。修复这项误报需要[单独更新小格脚本](#可选的小格任务接口)。只升级工作台会保留原脚本。
+
+**可选 Codex 原会话作为项目成员。** Codex 成员默认只复核本单文字。要让它开发，请在该成员下勾选 **单独授权此成员开发和运行测试**，写明工作目录、可改文件、测试命令和停止条件。作为协调窗口时，Codex 仍只负责拆单和汇总。[查看分工示例与权限说明](docs/guide.md#让-codex-参与项目)
 
 ![为指定 Codex 成员单独设置开发范围和测试命令](docs/images/codex-member.png)
 
@@ -26,15 +30,15 @@
 
 需要 Windows 10 或 11 x64、.NET Framework 4.8、已在本机成功启动过的 DSH 桌面端，以及 PowerShell 能找到的 `codex.exe`。DSH 插件要求 `>=0.3.0-rc.1 <0.4.0`。使用 Grok 时另需 Grok Build。
 
-1. 下载上面的 Windows ZIP 和校验文件。用 `Get-FileHash .\AgentDesk-4.8.2-Windows-x64.zip -Algorithm SHA256` 核对摘要。
+1. 下载上面的 Windows ZIP 和校验文件。用 `Get-FileHash .\AgentDesk-4.8.3-Windows-x64.zip -Algorithm SHA256` 核对摘要。
 2. 首次安装时解压到计划长期保留的位置。**升级时保留原安装目录**，先等待任务和讨论结束，保存草稿、纪要和项目记录。备份后，将新版文件更新到含有原 `install.ps1` 的同一目录。Codex 仍会引用该目录，避免多套一层文件夹。
-3. 在含有 `install.ps1` 的目录打开 PowerShell。使用[小格任务接口](#可选的小格任务接口)的用户请先确认当前窗口已设置 `AGENTDESK_XIAOGE_SCRIPT`，升级时也要检查。核对脚本后运行以下命令。
+3. 在含有 `install.ps1` 的目录打开 PowerShell。使用[小格任务接口](#可选的小格任务接口)的用户请先检查收件脚本版本，按需更新，并确认当前窗口已设置 `AGENTDESK_XIAOGE_SCRIPT`。核对脚本后运行以下命令。
 
 ```powershell
 .\install.ps1
 ```
 
-4. 点击 DSH 顶栏的刷新按钮重新加载插件，若仍显示旧版，再正常退出并重新打开 DSH。从桌面快捷方式打开 **AgentDesk 多方协作台**，核对工作台和服务均显示 4.8.2。
+4. 点击 DSH 顶栏的刷新按钮重新加载插件，若仍显示旧版，再正常退出并重新打开 DSH。从桌面快捷方式打开 **AgentDesk 多方协作台**，核对工作台和服务均显示 4.8.3。
 5. **重启 Codex**，让原会话加载项目成员工具 `bridge_project_work`。使用 Grok 时也请让 Grok Build 重载 MCP 工具。DSH 刷新后临时登记可能失效。若项目面板提示 **Grok 尚未登记**，请到工作台的 Grok 页接入原对话，再回项目面板刷新。
 
 **需要长时间值守时**，第 3 步可改用 `.\install.ps1 -LongWait`，将 Codex 的 `dsh` 服务单次工具调用上限设为 12 小时。该选项会单独注册服务，禁用插件时须[另行撤销此设置](docs/guide.md#配置-codex-长时间值守)。Grok 仍受自身客户端的时限约束。
@@ -45,7 +49,21 @@
 
 ## 可选的小格任务接口
 
-**Grok 自动领取可执行任务需要独立的小格收件脚本。** 本仓库和 Windows 版均不提供该外部脚本。未配置时，窗口管理、消息和讨论仍可使用。持有兼容版本的用户可在安装前设置 `AGENTDESK_XIAOGE_SCRIPT`，指向本机 `xiaoge_inbox.py` 的完整路径，并确保 Python 可用。安装程序会核对文件摘要，运行时再次校验。
+**Grok 自动领取可执行任务需要独立的小格收件脚本。** 公开仓库和 Windows ZIP 提供更新工具，不含外部脚本 `xiaoge_inbox.py` 或个人任务数据。未配置时，窗口管理、消息和讨论仍可使用。
+
+AgentDesk 兼容已核对的旧版和修复版，安装和运行时都会校验摘要。如果已有小格，请在安装 AgentDesk 前将当前 PowerShell 的 `AGENTDESK_XIAOGE_SCRIPT` 设为该脚本的完整路径，确保 Python 可用，然后在解压目录检查版本。
+
+```powershell
+python -I -B .\tools\update-xiaoge.py "$env:AGENTDESK_XIAOGE_SCRIPT"
+```
+
+以上命令只检查。若提示是可更新的旧版，请先结束任务和值守，并关闭正在使用该脚本的小格服务。确认要更新时，再运行以下命令。
+
+```powershell
+python -I -B .\tools\update-xiaoge.py "$env:AGENTDESK_XIAOGE_SCRIPT" --apply
+```
+
+更新工具只处理 SHA-256 与已核对旧版一致的文件，替换前自动备份。已修复或摘要不匹配的文件保持不变。检查完成后，在同一 PowerShell 窗口[安装或升级 AgentDesk](#安装-windows-版)。[查看小格判定范围与核对步骤](docs/guide.md#核对-grok-项目单)。
 
 - Grok 桌面对话需由原窗口登记。侧栏标题只用于查找，重名会话不会共享登记。
 - 任务等待和重连依赖事件通知。开启仅任务值守的重启续接后，仍在等待的客户端会在 DSH 恢复时重新连接。
@@ -73,6 +91,8 @@ node tests/attendance.mjs
 node tests/meeting.mjs
 node tests/assurance.mjs
 ```
+
+如已安装 Python，可运行 `python -I -B tests/test_xiaoge_update.py` 验证更新工具。若要额外验证旧版升级，请将 `AGENTDESK_TEST_LEGACY` 指向已核对的旧版脚本。测试只更新临时副本。
 
 ## 数据与授权
 

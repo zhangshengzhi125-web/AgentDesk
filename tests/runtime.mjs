@@ -236,7 +236,7 @@ async function checkMcp() {
       const finished=await notified(()=>call('meeting',{action:'status'}),v=>v.state!=='running')
       assert.equal(finished.count,4)
       assert.equal(new Set(finished.log.map(r=>r.messageId)).size,4)
-      assert.equal(finished.loadedVersion,'4.8.2')
+      assert.equal(finished.loadedVersion,'4.8.3')
       console.log('PASS: local monitor, two notifications, four unique statements, real DSH host, simulated Grok responder')
       const info=await call('read',{id:window_id})
       const task_id=randomUUID()

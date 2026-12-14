@@ -278,7 +278,7 @@ namespace AgentDesk
                     var p = Profile.Load();
                     Obj live=null;
                     try { live=Live.Invoke("dsh","status",fromCodex:true,token:cancel); }catch(BridgeException){}
-                    return new { installed = true, version, bridge_version="4.8.2",loaded_version=live.Str("loadedVersion"),instance=live.Str("instance"),provider = p.Provider, model = p.Model, mode = "独立会话只读，原窗口沿用原权限", desktop_connected=live!=null, network_tested = false };
+                    return new { installed = true, version, bridge_version="4.8.3",loaded_version=live.Str("loadedVersion"),instance=live.Str("instance"),provider = p.Provider, model = p.Model, mode = "独立会话只读，原窗口沿用原权限", desktop_connected=live!=null, network_tested = false };
                 case "dsh_chat":
                     Only(args, "message", "session_id");
                     string message = args.Str("message");
@@ -385,7 +385,7 @@ namespace AgentDesk
                     string requested = param.Str("protocolVersion");
                     Result(id, new { protocolVersion = Versions.Contains(requested) ? requested : Versions[0],
                         capabilities = new { tools = new { listChanged = false } },
-                        serverInfo = new { name = grok?"agentdesk-grok":"agentdesk", version = "4.8.2" } });
+                        serverInfo = new { name = grok?"agentdesk-grok":"agentdesk", version = "4.8.3" } });
                     break;
                 case "ping": Result(id, new {}); break;
                 case "tools/list": Result(id, new { tools = grok?Added(true):Tools.Concat(Added(false)).ToArray() }); break;

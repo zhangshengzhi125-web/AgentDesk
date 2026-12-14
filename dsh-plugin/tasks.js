@@ -306,9 +306,20 @@ export class TaskDesk {
       t.external=item.id
       if(!live()){if(item.status==='open')this.blockExternal(t);return}
       this.ledger.note(t.task_id,'inbox',{external:item.id})
-      if(item.status!=='open'||item.needs_zhang){this.finish(t,'blocked',item.block_reason||'小格已阻塞此单。');return}
+      if(item.status!=='open'||item.needs_zhang){
+        let report=item.block_reason||'小格已阻塞此单。'
+        if(t.project){
+          const ref=typeof item.id==='string'&&/^t\d{14}[0-9a-f]{4}$/.test(item.id)?'小格单号 '+item.id+'。':''
+          const reason=typeof item.block_reason==='string'?item.block_reason.trim():''
+          const blocked=item.status==='blocked'||item.needs_zhang===true
+          report=(blocked?'小格已拦截，未通知 Grok，任务未领取。':'小格回执状态未确认。')+
+            ref+'请核对原单和停线条款，勿重复派单。'+(blocked&&reason?'\n'+reason:'')
+        }
+        this.finish(t,'blocked',report);return
+      }
       const notified=this.b.wake.signal(t.id,'task',t.task_id,t.project?.id)||(!t.project&&this.b.wake.send(t.id,'task',t.task_id))
       if(!notified&&t.project){this.blockExternal(t);this.finish(t,'blocked','项目值守已断开，未确认领取。请核对原单。');return}
+      if(t.project)t.inboxNotified=true
       t.report=notified?'已通知监听端，等待原窗口领取。':'监听已断开，未确认领取，请核对原单。'
       this.changed();return
     }
@@ -376,6 +387,7 @@ export class TaskDesk {
       catch(e){this.uncertain(t,'原单未确认领取，未启动执行。');throw e}
       if(!this.authorized(t)){this.blockExternal(t);this.finish(t,'cancelled','领取期间撤销。');return {next:'cancel'}}
       t.ticket=randomUUID()
+      if(t.project)this.changed()
       return {next:'execute',task_id:t.task_id,id:t.external,ticket:t.ticket,task:t.task,source:t.source,
         ...(t.project?{project_id:t.project.id,project_prompt:t.project.prompt}:{})}
     }

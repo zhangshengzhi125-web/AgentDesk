@@ -66,15 +66,17 @@ export class Projects {
     append('codex',codex)
     return {items,maxMembers,maxParallel,supportsCodexMembers:true}
   }
-  update(p,note,task_id){
+  update(p,note,task_id,display=note){
     p.revision++
     if(note){
-      p.note=note
+      p.note=display
       p.events.push({text:note,time:Date.now(),task_id})
     }
     this.b.meeting.changed()
   }
   close(p,state,note){
+    // Stopping after a block adds one event, but the desktop still needs both causes.
+    const priorBlock=state==='stopped'&&p.state==='blocked'?p.note:null
     p.state=state
     p.stage={blocked:'已停线',stopped:'已停止',accepted:'已验收',review:'等待人工验收'}[state]
     for(const item of p.items){
@@ -93,7 +95,7 @@ export class Projects {
       const wait=this.b.wake.pending.get(id)
       if(wait?.project_id===p.id)wait.close()
     }
-    this.update(p,note)
+    this.update(p,note,undefined,priorBlock?priorBlock+'\n'+note:note)
   }
   disconnect(side,id){
     if(this.reserved(side,id))this.close(this.current,'blocked','成员已断开登记，后续投递停止。请先核对原单。')
@@ -231,7 +233,8 @@ export class Projects {
       }
     }
     p.abort.signal.throwIfAborted()
-    this.update(p,title+'，任务已提交。',step.task_id)
+    this.update(p,title+(side==='grok'?'，已交工作台，等待小格确认。':'，任务已提交。'),step.task_id)
+    let announced=false,claimed=false
     for(;;){
       p.abort.signal.throwIfAborted()
       const row=this.b.tasks.rows.get(step.task_id)
@@ -245,6 +248,14 @@ export class Projects {
         return response
       }
       if(!['queued','working'].includes(row.state))fail(title+' 未完成。'+clipped(row.report||'请核对回执。',600))
+      if(row.inboxNotified&&!announced){
+        announced=true
+        this.update(p,title+'，小格已确认，已通知 Grok 领取。',step.task_id)
+      }
+      if(row.inboxNotified&&row.ticket&&!claimed){
+        claimed=true
+        this.update(p,title+'，Grok 已领取，等待回报。',step.task_id)
+      }
       const changes=this.b.meeting.changes
       await changes.wait(changes.revision,p.abort.signal)
     }
