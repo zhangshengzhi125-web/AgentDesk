@@ -19,6 +19,10 @@ const within=(value,min,max)=>Number.isInteger(value)&&value>=min&&value<=max
 const shape=(obj,keys)=>obj!==null&&typeof obj==='object'&&!Array.isArray(obj)&&
   Object.keys(obj).length===keys.length&&keys.every(key=>Object.hasOwn(obj,key))
 
+// A Codex member can always review supplied text. Only the explicit per-seat
+// grant from the desktop makes that member eligible to own an implementation.
+export const canDevelop=member=>member.side!=='codex'||Object.hasOwn(member,'development_scope')
+
 // The desktop may serialize the seats in any order. Only a contiguous
 // selection starting at A is valid, with a separate lead.
 export function memberKeys(members){
@@ -26,8 +30,16 @@ export function memberKeys(members){
   const keys=slots.slice(0,count)
   if(!within(count,2,maxMembers)||!shape(members,['lead',...keys])||
      !['codex','dsh','grok'].includes(members.lead?.side)||
-     !keys.every(k=>['dsh','grok'].includes(members[k]?.side)))
-    fail('请选择一个协调窗口和 2 至 7 名连续编号的成员。执行和复核成员仅限 DSH 或已登记的 Grok。')
+     !keys.every(k=>['dsh','grok','codex'].includes(members[k]?.side)))
+    fail('请选择一个协调窗口和 2 至 7 名连续编号的成员。')
+  for(const k of ['lead',...keys]){
+    const member=members[k]
+    if(!Object.hasOwn(member,'development_scope'))continue
+    if(k==='lead'||member.side!=='codex')fail('只有 Codex 成员能单独授权开发。')
+    const error='请明确该 Codex 成员的开发范围和测试权限，最多 600 字。'
+    if(field(member.development_scope,600,error).includes('\t'))fail(error)
+  }
+  if(!keys.some(k=>canDevelop(members[k])))fail('请至少选择一名具备开发权限的成员。')
   return keys
 }
 
@@ -168,9 +180,10 @@ export function makePrompt(p,kind){
   const members=p?.members
   const roles={dsh:'DSH',grok:'Grok',codex:'Codex'}
   const keys=memberKeys(members)
+  const owners=keys.filter(k=>canDevelop(members[k]))
   const parallel=p.parallel===undefined?1:p.parallel
   if(!within(p.limit,1,12)||!within(p.retries,0,3)||!Array.isArray(p.items)||p.items.length>p.limit||
-      !within(parallel,1,Math.min(keys.length,maxParallel)))fail(incomplete)
+      !within(parallel,1,Math.min(owners.length,maxParallel))||p.items.some(item=>!owners.includes(item?.owner)))fail(incomplete)
   const grouped=parallel>1
   const paths=grouped&&validateBatches(p.items,parallel,keys)
   const base=[
@@ -184,13 +197,16 @@ export function makePrompt(p,kind){
   let instructions
   if(kind==='plan'){
     const two=!grouped&&keys.length===2
-    const example={title:'任务标题',owner:'a',...(!two&&{reviewer:'b'}),task:'交付内容和验证方法',
+    const example={title:'任务标题',owner:owners[0],...(!two&&{reviewer:keys.find(k=>k!==owners[0])}),task:'交付内容和验证方法',
       ...(grouped&&{batch:1,paths:['src/example.js']})}
     const fields='title、owner、reviewer、task'+(grouped?'、batch、paths':'')
     instructions=[
       '【拆分计划】协调窗口只分析文字，不执行任务，不调用其它工具。将目标拆为 1 至 '+p.limit+' 项，按依赖顺序排列。每项最多返工 '+p.retries+' 次。',
-      keys.map(k=>'窗口 '+k.toUpperCase()+' 为 '+roles[members[k].side]).join('，')+'。按工作需要分配，适当轮换执行和复核角色，不必让每位成员都参与。',
-      two?'每项只有 title、owner、task。owner 为执行方，只能填小写 a 或 b，另一方自动交叉复核。':
+      keys.map(k=>'窗口 '+k.toUpperCase()+' 为 '+roles[members[k].side]+(canDevelop(members[k])?'':'（仅文字复核）')).join('，')+'。按工作需要分配，不必让每位成员都参与。',
+      ...keys.filter(k=>members[k].side==='codex'&&canDevelop(members[k])).map(k=>
+        '【Codex 成员 '+k.toUpperCase()+' 的开发和测试范围】\n'+members[k].development_scope),
+      'owner 只能从小写编号 '+owners.join('、')+' 中选择。每项工作必须同时符合项目范围和执行成员的单独授权。Codex 复核只看本单文字证据。',
+      two?'每项只有 title、owner、task。owner 为执行方，另一方自动交叉复核。':
         '每项必须且只能有 '+fields+'。owner 为执行方，reviewer 为独立复核方，两者必须不同，且只能从小写编号 '+keys.join('、')+' 中选择。',
       ...(grouped?[
         'batch 为批号，从整数 1 开始。同批用同一批号，下一批加 1，按批次排列。每批最多 '+parallel+' 项，同批 owner 不得重复。每批全部复核通过后才进入下一批。',
@@ -213,11 +229,16 @@ export function makePrompt(p,kind){
     const task='第 '+p.current+' 项 · '+title+'\n【本项交付要求】\n'+line(item.task,1000,incomplete)+boundary
     if(kind==='implement'){
       const redo=item.attempt>1||!!item.review
+      const member=members[item.owner]
+      const grant=member.side==='codex'?'【本窗口的开发和测试授权】\n'+member.development_scope+
+        '\n操作前须用 bridge_project_work 的 status 核对，只有 continue 才能在本单、项目和本窗口授权的交集内修改文件、运行获准测试。发现越界或范围不明立即停下。\n':''
       instructions='【'+(redo?'返工':'执行')+'】窗口 '+owner+' 负责执行，窗口 '+reviewer+' 负责复核。\n'+task+'\n'+
+        grant+
         '只完成本项，并按验收标准验证。用文字回报具体改动、产物位置、验证方法、实际结果及尚存风险。没有可核验证据视为无法完成。'+stop
       if(redo)rows.push(['\n【上次复核意见】\n',item.review])
     }else{
       instructions='【交叉复核】窗口 '+reviewer+' 独立复核窗口 '+owner+' 的'+task+'\n'+
+        (members[reviewer.toLowerCase()].side==='codex'?'本次只分析所提供的文字，开发授权不适用于复核。不得访问文件、运行命令或使用任务状态与回报以外的工具。\n':'')+
         '只读核对产物和验证证据，不修改或代做。逐条对照目标、范围及验收标准。权限不足、触及停线、证据缺失或无法确认时立即停止并给出 blocked。仅当证据充分且全部满足时给出 pass。只有证实了范围内可修复的缺陷时才给出 rework。\n'+
         '仅返回一个 JSON 对象，只有 decision 和 reason。decision 只能是小写 pass、rework 或 blocked。reason 为不超过 1000 字的非空单行文字，不含控制字符，写明证据、结论和复验要求。\n'+
         '{"decision":"blocked","reason":"无法完成复核的具体原因"}'

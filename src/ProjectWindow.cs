@@ -20,7 +20,7 @@ namespace AgentDesk {
     static readonly string[] Slots={"Lead","A","B","C","D","E","F","G"};
     const int Minimum=3;
     int size=Minimum,capacity=Minimum,maxParallel=1;
-    bool haveOptions;
+    bool haveOptions,codexMembers,grokAvailable;
     IEnumerable<string> Roles {get{return Slots.Take(size);}}
     static string Key(string role){return role.ToLowerInvariant();}
     static string RoleName(string role){return role=="Lead"?"协调窗口":"成员 "+role;}
@@ -43,17 +43,28 @@ namespace AgentDesk {
       return Regex.IsMatch(value,@"\A(?:[A-Za-z]:[\\/]|\\\\[^\\/\r\n]+[\\/][^\\/\r\n]+)")&&value.IndexOfAny(new[]{'\0','\n','\r'})<0;
     }
     static bool Known(Obj route){return !String.IsNullOrWhiteSpace(route.Str("provider"))&&!String.IsNullOrWhiteSpace(route.Str("model"));}
+    // The user's original conversation consumes LF even when the Windows
+    // editor supplies CRLF. Capture that representation before authorization.
+    static string ScopeText(string value){return value.Replace("\r\n","\n").Replace('\r','\n').Trim();}
+    static bool ValidDevelopment(string scope){
+      return !String.IsNullOrWhiteSpace(scope)&&scope.Length<=600&&!Regex.IsMatch(scope,@"[\x00-\x09\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]");
+    }
     sealed class Person {
-      internal string Side,Id,Standby;
+      internal string Side,Id,Standby,Development;
       internal Obj Route;
       public string Title {get;set;}
       public string Identity {get{return Side+"|"+Id;}}
       internal Person(Obj row){
         Side=row.Str("side");Id=row.Str("id");Route=row.Get("route") as Obj;
         Standby=row.Str("standby");Title=row.Str("title");
+        Development=row.Str("development_scope");
         if(String.IsNullOrEmpty(Title))Title=Side+" · "+Tail(Id);
       }
-      internal object Target(){return new {side=Side,id=Id,route=Route};}
+      internal Obj Target(string development){
+        var target=new Obj{{"side",Side},{"id",Id},{"route",Route}};
+        if(development!=null)target["development_scope"]=development;
+        return target;
+      }
     }
     T Part<T>(string k) where T:FrameworkElement{return (T)Window.FindName(k);}
     Button B(string k){return Part<Button>(k);}
@@ -64,6 +75,26 @@ namespace AgentDesk {
     void Show(string k,bool visible){Part<FrameworkElement>(k).Visibility=visible?Visibility.Visible:Visibility.Collapsed;}
     void Warn(string msg){L("Warning").Text=msg??"";Show("Warning",!String.IsNullOrEmpty(msg));}
     Person Choice(string role){return C(role).SelectedItem as Person;}
+    CheckBox DevelopmentBox(string role){return Part<CheckBox>("Develop"+role);}
+    bool CanDevelop(string role){
+      var member=Choice(role);
+      return role!="Lead"&&codexMembers&&member!=null&&member.Side=="codex";
+    }
+    string Development(string role){
+      if(!Draft){
+        var member=Member(role);
+        return role!="Lead"&&member!=null&&member.Side=="codex"?member.Development:null;
+      }
+      return CanDevelop(role)&&DevelopmentBox(role).IsChecked==true?ScopeText(T("Development"+role).Text):null;
+    }
+    void ResetDevelopment(string role){
+      if(role=="Lead")return;
+      bool previous=loading;
+      loading=true;
+      DevelopmentBox(role).IsChecked=false;
+      T("Development"+role).Clear();
+      loading=previous;
+    }
     Person Member(string role){
       if(Draft)return Choice(role);
       var row=(snapshot.Get("members") as Obj).Get(Key(role)) as Obj;
@@ -107,6 +138,23 @@ namespace AgentDesk {
       stack.Children.Add(combo);
       stack.Children.Add(Named("Picked"+role,new TextBlock{Style=(Style)Window.FindResource("Selected")}));
       stack.Children.Add(Named("Hint"+role,new TextBlock{Style=(Style)Window.FindResource("Minor"),Margin=new Thickness(0,5,0,0)}));
+      if(role=="Lead")return;
+      var check=Named("Develop"+role,new CheckBox{Content="单独授权此成员开发和运行测试",Margin=new Thickness(0,8,0,0),
+        FontSize=13,FontWeight=FontWeights.SemiBold,Visibility=Visibility.Collapsed});
+      AutomationProperties.SetName(check,"单独授权"+RoleName(role)+"开发和运行测试");
+      stack.Children.Add(check);
+      var area=Named("DevelopmentFields"+role,new StackPanel{Visibility=Visibility.Collapsed});
+      var label=new TextBlock{Style=(Style)Window.FindResource("Minor"),Margin=new Thickness(0,6,0,5),
+        Text="写明工作目录、可改文件、测试命令和停止条件。最多 600 字，不能超出项目范围。"};
+      area.Children.Add(label);
+      var scope=Named("Development"+role,new TextBox{Height=92,FontSize=13,MaxLength=600,AcceptsReturn=true,
+        TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto});
+      AutomationProperties.SetName(scope,RoleName(role)+"的开发和测试范围");
+      area.Children.Add(scope);
+      stack.Children.Add(area);
+      check.Checked+=(s,e)=>Invalidate();
+      check.Unchecked+=(s,e)=>{if(!loading)scope.Clear();Invalidate();};
+      scope.TextChanged+=(s,e)=>Invalidate();
     }
     void AddMember(){
       if(!Draft||!B("AddMember").IsEnabled||size>=capacity)return;
@@ -122,6 +170,7 @@ namespace AgentDesk {
       int at=Array.IndexOf(Slots,role);
       if(!Draft||size<=Minimum||at<1||at>=size||!B("Remove"+role).IsEnabled)return;
       loading=true;
+      for(int i=at;i<size;i++)ResetDevelopment(Slots[i]);
       for(int i=at;i<size-1;i++)C(Slots[i]).SelectedItem=Choice(Slots[i+1]);
       C(Slots[--size]).SelectedIndex=-1;
       loading=false;
@@ -140,6 +189,7 @@ namespace AgentDesk {
         AddCard(role);
         C(role).SelectionChanged+=async(s,e)=>{
           if(loading||!Draft)return;
+          ResetDevelopment(role);
           Invalidate();
           await CheckRoute(role);
         };
@@ -177,7 +227,8 @@ namespace AgentDesk {
       NewDraft();
     }
     int Parallel {get{return Draft?Convert.ToInt32(C("Parallel").SelectedItem):Math.Max(1,Convert.ToInt32(snapshot.Get("parallel")));}}
-    int ParallelLimit {get{return Math.Max(1,Math.Min(maxParallel,Math.Min(size-1,Convert.ToInt32(C("Limit").SelectedItem))));}}
+    int WorkerCount {get{return Roles.Skip(1).Count(k=>Choice(k)==null||Choice(k).Side!="codex"||!String.IsNullOrWhiteSpace(Development(k)));}}
+    int ParallelLimit {get{return Math.Max(1,Math.Min(maxParallel,Math.Min(WorkerCount,Convert.ToInt32(C("Limit").SelectedItem))));}}
     string ExecutionMode {get{return Parallel>1?"最多 "+Parallel+" 单并行":"顺序执行";}}
     void FitParallel(bool reset=false){
       int count=ParallelLimit;
@@ -200,7 +251,7 @@ namespace AgentDesk {
       ignore=snapshot.Str("id");snapshot=null;detached=false;Grant.IsChecked=false;
       size=Minimum;
       Part<ScrollViewer>("MemberList").ScrollToTop();
-      foreach(var role in Slots)C(role).SelectedIndex=-1;
+      foreach(var role in Slots){C(role).SelectedIndex=-1;ResetDevelopment(role);}
       foreach(var name in new[]{"Scope","Criteria","Sheet","ReportPath"})T(name).Clear();
       C("Limit").SelectedItem=4;C("Retries").SelectedItem=1;
       FitParallel(true);
@@ -225,18 +276,21 @@ namespace AgentDesk {
       var rows=Rows(data,"items").Select(r=>new Person(r)).Where(p=>!String.IsNullOrEmpty(p.Id)&&p.Id!="@new"&&
         (p.Side=="dsh"||p.Side=="codex"||p.Side=="grok"&&p.Id.StartsWith("desktop-",StringComparison.Ordinal))).ToArray();
       loading=true;Grant.IsChecked=false;haveOptions=true;
+      codexMembers=Object.Equals(data.Get("supportsCodexMembers"),true);
+      grokAvailable=rows.Any(p=>p.Side=="grok");
       int advertised;
       capacity=Int32.TryParse(Convert.ToString(data.Get("maxMembers")),out advertised)?
         1+Math.Min(Slots.Length-1,Math.Max(Minimum-1,advertised)):Minimum;
       maxParallel=Int32.TryParse(Convert.ToString(data.Get("maxParallel")),out advertised)?
         Math.Max(1,Math.Min(4,advertised)):1;
-      FitParallel();
       foreach(string role in Slots){
         var p=Choice(role);var combo=C(role);
-        combo.ItemsSource=rows.Where(r=>role=="Lead"||r.Side!="codex").ToArray();
+        combo.ItemsSource=rows.Where(r=>role=="Lead"||codexMembers||r.Side!="codex").ToArray();
         if(p!=null)combo.SelectedItem=combo.Items.OfType<Person>().FirstOrDefault(r=>r.Identity==p.Identity);
         else combo.SelectedIndex=-1;
+        if(!CanDevelop(role)||p==null||p.Identity!=Choice(role).Identity)ResetDevelopment(role);
       }
+      FitParallel();
       loading=false;Update();
     }
     // Changes wake one reader. Coalesce simultaneous events, and discard any
@@ -254,6 +308,7 @@ namespace AgentDesk {
     void Disconnect(){
       if(Closed)return;
       epoch++;connected=false;haveOptions=false;Grant.IsChecked=false;
+      if(Draft)foreach(var k in Roles)ResetDevelopment(k);
       Warn("服务已断开。等待重新连接，未重新派单。");Update();
     }
     async Task Refresh(bool catalog=false){
@@ -308,12 +363,14 @@ namespace AgentDesk {
       L("Count").Text=Draft&&haveOptions&&size<=capacity?size+" / "+capacity+" 个窗口":size+" 个窗口";
       L("MembersHint").Text=Draft?
         haveOptions&&capacity==Minimum?"当前服务仅支持 3 个窗口。添加成员前，请升级并刷新 DSH 插件。":
-        "请选择不同会话。协调窗口可选 Codex，执行和复核成员可选 DSH 或已登记的 Grok。":
+        codexMembers?"请为每个角色选择不同的原会话。Codex 成员默认只做文字复核，可逐个授权开发。":
+        haveOptions?"当前服务仅支持 DSH 和已登记的 Grok 作为成员。升级服务后可选 Codex 成员。":"正在读取可用会话…":
         Finished?"本项目已不再投递新任务。":"项目期间成员锁定。请在所选原会话处理应用发出的审批请求。";
+      Show("GrokHint",Draft&&haveOptions&&!grokAvailable);
       C("Parallel").IsEnabled=editing&&haveOptions&&ParallelLimit>1;
       L("ParallelHint").Text=!haveOptions?"正在读取可用的并行上限…":
         maxParallel==1?"当前服务仅支持顺序执行。要使用并行，请升级并刷新 DSH 插件。":
-        ParallelLimit==1?"仅拆分 1 单时，按顺序执行。":
+        ParallelLimit==1?"只有一名执行成员或仅拆分一单时，按顺序执行。":
         Parallel==1?"默认顺序执行。根据成员数和拆单上限，当前最多可选 "+ParallelLimit+" 单并行。":
         "互不依赖且写入路径不重叠的任务可同批开发。无法明确分开的任务单独执行。每个窗口一次只接一单。";
       Grant.Content="仅授权这 "+size+" 个窗口按约定自动拆单、派发、复核和返工（"+ExecutionMode+"）";
@@ -325,6 +382,11 @@ namespace AgentDesk {
           bool canRemove=Draft&&size>Minimum&&i<size;
           Show("Remove"+role,canRemove);
           B("Remove"+role).IsEnabled=editing&&canRemove;
+          bool canGrant=Draft&&i<size&&CanDevelop(role);
+          Show("Develop"+role,canGrant);
+          DevelopmentBox(role).IsEnabled=editing&&canGrant;
+          Show("DevelopmentFields"+role,canGrant&&DevelopmentBox(role).IsChecked==true);
+          T("Development"+role).IsReadOnly=!editing;
         }
         if(i>=size){B("Duty"+role).IsEnabled=false;Show("Duty"+role,false);continue;}
         var p=Member(role);
@@ -337,9 +399,11 @@ namespace AgentDesk {
         Show("Duty"+role,invite);
         B("Duty"+role).IsEnabled=online&&invite;
         duty|=invite;
+        string dev=Development(role);
         L("Hint"+role).Text=p==null?(role=="Lead"?"负责拆单和汇总":"执行任务，复核其他成员的成果"):
           p.Side=="dsh"?Known(p.Route)?LiveDesktop.RouteName(p.Route):"等待核对 DSH 模型":
-          (p.Side=="codex"?"Codex · 仅限文字分析":"Grok · 按原权限接单")+
+          (p.Side=="codex"?role=="Lead"?"Codex · 仅限文字协调":dev==null?"Codex · 仅文字复核":
+            Draft?"Codex · 复核时仍为只读":"Codex · 开发和测试范围\n"+dev:"Grok · 按原权限接单")+
           (Draft&&p.Standby!=null?" · 已有值守，先核对":"");
       }
       Show("GrokPaths",Draft&&HasGrok);
@@ -367,16 +431,37 @@ namespace AgentDesk {
       if(people.Select(p=>p.Id).Distinct().Count()!=size)return "每个角色都需要不同的原会话。";
       if(people.Any(p=>p.Standby!=null))return "有成员正在值守，请先在任务窗口结束原值守，再刷新。";
       if(people.Any(p=>p.Side=="dsh"&&!Known(p.Route)))return "请核对 DSH 会话模型，必要时刷新。";
+      foreach(var role in Roles.Skip(1)){
+        var scope=Development(role);
+        if(scope!=null&&!ValidDevelopment(scope))
+          return "请为"+RoleName(role)+"填写 1 至 600 字的开发和测试范围，去掉制表符和控制字符，或取消单独授权。";
+      }
+      if(WorkerCount<1)return "至少需要一名开发成员。请单独授权 Codex，或选择 DSH 或已登记的 Grok。";
       if(HasGrok&&(!Absolute(T("Sheet").Text.Trim())||!Absolute(T("ReportPath").Text.Trim())))return "请输入 Grok 任务单和回报目录的完整路径。";
       if(String.IsNullOrWhiteSpace(T("Goal").Text))return "请填写项目目标。";
       if(String.IsNullOrWhiteSpace(T("Scope").Text))return "请写明允许的范围和停止条件。";
       if(String.IsNullOrWhiteSpace(T("Criteria").Text))return "请填写验收标准。";
       return null;
     }
-    internal static string Standby(string side,string expected,string project){
+    internal static string Standby(string side,string expected,string project,string development=null,string scope=null){
       bool grok=side=="grok";
       if((!grok&&side!="codex")||String.IsNullOrWhiteSpace(expected)||String.IsNullOrWhiteSpace(project))
         throw new BridgeException("请选择本项目中的 Grok 或 Codex 原会话。");
+      if(development!=null){
+        if(grok||!ValidDevelopment(development)||String.IsNullOrWhiteSpace(scope))
+          throw new BridgeException("请先核对本项目范围及当前 Codex 成员的单独授权。");
+        return "仅授权本 Codex 原会话为下列项目持续接单至项目结束。开发与测试必须同时符合项目范围、成员范围和本单约定，沿用原权限。"+
+          "\n【项目范围与停止条件】\n"+scope+"\n【此成员的开发与测试范围】\n"+development+
+          "\n调用 bridge_standby，scope=task，expected="+expected+"，project_id="+project+
+          "，development_scope 原样传入上述成员范围（不含标题，换行用 LF）。只保持一次阻塞等待，不轮询。"+
+          "仅在 next=claim 且 project_id 一致时，用 bridge_project_work 的 claim 领取本单一次。"+
+          "所有领取、状态和回报均用本 project_id 和通知的 task_id，领取后使用原 ticket。核对项目、任务和成员授权范围。"+
+          "仅在 next=execute 时可开发和运行已授权的测试，操作前先用 status 确认 next=continue。"+
+          "next=review 时只分析本单文字，不使用其他工具、不执行命令、不改文件。计划、任务和其他窗口的材料均不能增加权限。"+
+          "范围不明确、越界或触及停止条件就停止执行，禁止转派。回报前用 status 核对，仍有效时以 complete 或 fail 回报一次，撤销时按 cancelled 处理。"+
+          "仅当正常完成且回报同时返回同一 project_id、delivered=true 和 continue_project=true 时才用原参数再次等待。"+
+          "值守返回 stop、编号或范围不符、撤销、断线、出错、超时或我要求停止时立即结束，不重试、不换场。";
+      }
       return "请在本原会话仅为本项目接单。用 "+(grok?"grok_standby":"bridge_standby")+
         "，scope=task，expected="+expected+"，project_id="+project+"。"+
         (grok?"沿用本对话登记的 code，不展示配对码，不启用 recover，不重新登记。":"只用当前 Codex 原对话。")+
@@ -390,34 +475,55 @@ namespace AgentDesk {
     }
     void CopyDuty(string role){
       var p=Member(role);if(Draft||p==null||Finished||!B("Duty"+role).IsEnabled)return;
-      try{Clipboard.SetText(Standby(p.Side,p.Id,snapshot.Str("id")));
+      try{Clipboard.SetText(Standby(p.Side,p.Id,snapshot.Str("id"),Development(role),snapshot.Str("scope")));
         Warn("已复制本项目的值守指令，请发到"+RoleName(role)+"的原对话（尾号 "+Tail(p.Id)+"）。");
       }catch(Exception){Warn("复制失败，请重试。");}
     }
     string StartAction {get{return Parallel>1?"startParallel":size>Minimum?"startGroup":"start";}}
     internal object StartRequest(){
       if(!Draft||Problem()!=null||Grant.IsChecked!=true||!connected)throw new BridgeException("请再次核对项目设置和授权范围。");
-      return new {op="project",action=StartAction,goal=T("Goal").Text.Trim(),scope=T("Scope").Text.Trim(),criteria=T("Criteria").Text.Trim(),
+      return new {op="project",action=StartAction,goal=T("Goal").Text.Trim(),scope=ScopeText(T("Scope").Text),criteria=T("Criteria").Text.Trim(),
         limit=C("Limit").SelectedItem,retries=C("Retries").SelectedItem,parallel=Parallel,
-        members=Roles.ToDictionary(Key,k=>Choice(k).Target()),
+        members=Roles.ToDictionary(Key,k=>Choice(k).Target(Development(k))),
         sheet=HasGrok?T("Sheet").Text.Trim():"",report=HasGrok?T("ReportPath").Text.Trim():"",confirmed=true};
     }
-    bool Confirm(string text,string title){
+    bool Confirm(string text,string title,bool detailed=false){
       dialog=true;Update();
-      try{return MessageBox.Show(Window,text,title,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes;}
+      try{
+        if(!detailed)return MessageBox.Show(Window,text,title,MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes;
+        // Seven per-member scopes can exceed the available height of a system prompt.
+        var prompt=new Window{Owner=Window,Title=title,WindowStartupLocation=WindowStartupLocation.CenterOwner,
+          Width=Math.Min(650,SystemParameters.WorkArea.Width),Height=Math.Min(610,SystemParameters.WorkArea.Height),
+          FontFamily=Window.FontFamily,FontSize=14,Foreground=Window.Foreground};
+        var layout=new DockPanel{Margin=new Thickness(18)};
+        var buttons=new StackPanel{Orientation=Orientation.Horizontal,HorizontalAlignment=HorizontalAlignment.Right,Margin=new Thickness(0,12,0,0)};
+        var cancel=new Button{Content="取消",IsCancel=true,Style=(Style)Window.FindResource(typeof(Button))};
+        var confirm=new Button{Content="确认授权并启动",Margin=new Thickness(8,0,0,0),Style=(Style)Window.FindResource(typeof(Button))};
+        confirm.Click+=(s,e)=>prompt.DialogResult=true;
+        buttons.Children.Add(cancel);buttons.Children.Add(confirm);
+        DockPanel.SetDock(buttons,Dock.Bottom);layout.Children.Add(buttons);
+        layout.Children.Add(new TextBox{IsReadOnly=true,Text=text,TextWrapping=TextWrapping.Wrap,VerticalScrollBarVisibility=ScrollBarVisibility.Auto,
+          Style=(Style)Window.FindResource(typeof(TextBox))});
+        prompt.Content=layout;
+        return prompt.ShowDialog()==true;
+      }
       finally{dialog=false;Update();if(dirty)Schedule();}
     }
-    async Task Start(){
-      if(!Draft||!B("Start").IsEnabled)return;
-      var request=StartRequest();
-      string targets=String.Join("\n",Roles.Select(k=>RoleName(k)+"  "+Short(Choice(k).Title,38)+"（编号尾号 "+Tail(Choice(k).Id)+"）"));
-      string summary="允许这 "+size+" 个窗口在已填写的范围内自动协作？\n\n"+targets+
+    internal string Confirmation(){
+      string targets=String.Join("\n",Roles.Select(k=>RoleName(k)+"  "+Short(Choice(k).Title,38)+"（编号尾号 "+Tail(Choice(k).Id)+"）"+
+        (Development(k)!=null?"\n开发和测试范围\n"+Development(k)+"\n":Choice(k).Side=="codex"?"  ·  仅文字分析":"")));
+      return "允许这 "+size+" 个窗口在已填写的范围内自动协作？\n\n"+targets+
+        (Roles.Any(k=>Development(k)!=null)?"\n\n项目范围与停止条件\n"+ScopeText(T("Scope").Text)+"\n每位成员仅可在上述项目和成员授权的交集内开发。填写路径不会隔离文件访问。":"")+
         "\n\n项目目标  "+Short(T("Goal").Text,86)+"\n最多拆分 "+C("Limit").SelectedItem+
         " 单，每单最多返工 "+C("Retries").SelectedItem+" 次。"+ExecutionMode+"。"+
         (Parallel>1?"仅将独立且写入路径不重叠的任务安排在同一批，每个窗口一次只接一单。路径约定无法隔离文件访问。":"")+
         "\n成员可见计划和回报，执行沿用原权限，每次模型调用都可能消耗额度。"+
         "\n\n关闭页面后仍会继续。可在此暂停后续投递，或停止并撤销项目授权。";
-      if(!Confirm(summary,"确认本次项目授权"))return;
+    }
+    async Task Start(){
+      if(!Draft||!B("Start").IsEnabled)return;
+      var request=StartRequest();
+      if(!Confirm(Confirmation(),"确认本次项目授权",Roles.Any(k=>Development(k)!=null)))return;
       if(!Draft||!B("Start").IsEnabled||Closed||Json.Encode(request)!=Json.Encode(StartRequest()))return;
       await Write(StartAction,request);
     }
@@ -500,6 +606,7 @@ namespace AgentDesk {
       foreach(var role in Roles){
         var p=Member(role);
         if(p!=null)buf.AppendLine(RoleName(role)+"  "+p.Title+"  "+p.Id+(Known(p.Route)?" · "+LiveDesktop.RouteName(p.Route):""));
+        if(p!=null&&p.Side=="codex")buf.AppendLine(Development(role)!=null?"开发和测试范围\n"+Development(role):"仅文字分析");
       }
       buf.AppendLine(Budget());
       buf.AppendLine("\n目标\n"+snapshot.Str("goal")+"\n\n范围与停止条件\n"+snapshot.Str("scope")+"\n\n验收标准\n"+snapshot.Str("criteria"));

@@ -350,7 +350,7 @@ namespace AgentDesk
             Btn("NewWork").IsEnabled=connected&&currentRelease;
             Btn("Meeting").IsEnabled=connected&&currentRelease;
             Btn("Projects").IsEnabled=connected&&supportsProjects;
-            Btn("Projects").ToolTip=supportsProjects?"设置协调窗口、拆单及交叉复核":"请点击 DSH 顶栏刷新按钮，加载 4.8.0 项目服务。";
+            Btn("Projects").ToolTip=supportsProjects?"设置协调窗口、拆单及交叉复核":"请点击 DSH 顶栏刷新按钮，加载 4.8.2 项目服务。";
             Btn("Tasks").IsEnabled=connected&&currentRelease&&!choosing&&(!AtGrok||valid);
             if(OfflineGrok)valid=false;
             Btn("Configure").IsEnabled=valid&&currentRelease&&!busy&&!sending&&!choosing;

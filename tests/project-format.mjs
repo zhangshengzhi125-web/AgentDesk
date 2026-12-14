@@ -71,7 +71,7 @@ const summary=makePrompt(p,'summary')
 for(const row of p.items)assert.ok(summary.includes(row.report)&&summary.includes(row.review))
 for(const kind of ['plan','implement','review','summary']){
   for(const key of ['goal','scope','criteria','members'])reject(()=>makePrompt({...p,[key]:null},kind))
-  reject(()=>makePrompt({...p,members:{...p.members,b:{side:'codex'}}},kind))
+  reject(()=>makePrompt({...p,members:{...p.members,b:{side:'codex',development_scope:' '}}},kind))
 }
 reject(()=>makePrompt(p,'other'))
 reject(()=>makePrompt(initial,'review'))
@@ -112,13 +112,39 @@ for(let n=2;n<=7;n++){
   assert.equal(item.reviewer,'b')
 }
 for(const members of [null,0,[],{},{a:p.members.a,b:p.members.b},{lead:p.members.lead,a:p.members.a},
-  {...p.members,d:p.members.a},{...p.members,c:{side:'codex'}},{...p.members,c:null},
+  {...p.members,d:p.members.a},{...p.members,c:{side:'codex',development_scope:null}},{...p.members,c:null},
   {...p.members,c:{side:'Grok'}},{...p.members,lead:{side:'unknown'}},{...p.members,admin:p.members.a},
   {...fullTeam,h:p.members.b},{...fullTeam,lead:null}]){
   reject(()=>memberKeys(members))
   reject(()=>makePrompt({...initial,members},'plan'))
 }
 console.log('PASS: validate contiguous 2 to 7 workers, coordinator types and generated plan examples independently of seat order')
+
+const readOnly={side:'codex'}
+const development_scope='Only fixture/src\r\nTest with node --test'
+const developer={...readOnly,development_scope}
+const codexTeam={lead:readOnly,a:readOnly,b:developer}
+assert.deepEqual(memberKeys(codexTeam),['a','b'])
+for(const bad of [null,{},1,true,[],undefined,'','  ','x'.repeat(601),'a\tb','a\0b','a\x7fb','\u009b','\u202e','x\ud800']){
+  reject(()=>memberKeys({...p.members,b:{...readOnly,development_scope:bad}}))
+}
+for(const members of [{...p.members,lead:developer},{...p.members,a:{side:'dsh',development_scope}},
+  {...p.members,b:{side:'grok',development_scope}},{...codexTeam,b:readOnly}])reject(()=>memberKeys(members))
+const restricted={...initial,members:codexTeam}
+const instructionsCodex=makePrompt(restricted,'plan')
+assert.ok(instructionsCodex.includes('仅文字复核')&&instructionsCodex.includes(development_scope))
+assert.ok(instructionsCodex.includes('owner 只能从小写编号 b 中选择'))
+assert.equal(JSON.parse(instructionsCodex.split('\n').find(s=>s.startsWith('{"items":'))).items[0].owner,'b')
+reject(()=>makePrompt({...restricted,parallel:2},'plan'))
+reject(()=>makePrompt({...restricted,current:1,items:[ticket]},'implement'))
+const scoped={...restricted,current:1,items:[{...second,report:'Tested',attempt:1}]}
+assert.ok(makePrompt(scoped,'implement').includes(development_scope))
+assert.ok(makePrompt(scoped,'review').includes('开发授权不适用于复核'))
+const allCodex={lead:readOnly,...Object.fromEntries(seats.map(k=>[k,{...developer,development_scope:k.repeat(600)}]))}
+const maximumGrants=makePrompt({...large,members:allCodex,items:[],parallel:4},'plan')
+for(const k of seats)assert.ok(maximumGrants.includes(k.repeat(600)))
+assert(maximumGrants.length<=11000)
+console.log('PASS: per-seat Codex grant validation, bounded plan, valid sample owner and text-only review')
 
 const trio=memberKeys(p.members)
 assert.deepEqual(parsePlan(raw({items:plan}),2,trio),[{...ticket,reviewer:'b'},{...second,reviewer:'a'}])

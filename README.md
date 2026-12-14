@@ -2,9 +2,11 @@
 
 在 Windows 上组织 DeepSeek Harness（DSH）、Codex 和 Grok Build 的原会话协作。可以先讨论方案，再把结论转成项目草稿。确认成员和权限后，协调窗口拆分任务，成员分批开发、交叉复核，最后由你验收。
 
-**[下载 4.8.0 Windows 版](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v4.8.0/AgentDesk-4.8.0-Windows-x64.zip)**　·　[SHA256SUMS.txt](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v4.8.0/SHA256SUMS.txt)　·　[版本说明](https://github.com/zhangshengzhi125-web/AgentDesk/releases/tag/v4.8.0)　·　[使用指南](docs/guide.md)
+**[下载 4.8.2 Windows 版](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v4.8.2/AgentDesk-4.8.2-Windows-x64.zip)**　·　[SHA256SUMS.txt](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v4.8.2/SHA256SUMS.txt)　·　[版本说明](https://github.com/zhangshengzhi125-web/AgentDesk/releases/tag/v4.8.2)　·　[使用指南](docs/guide.md)
 
-![设置项目成员、任务范围和并行上限](docs/images/project-parallel.png)
+**4.8.2 可选 Codex 原会话作为项目成员。** Codex 成员默认只复核本单文字。要让它开发，请在该成员下勾选 **单独授权此成员开发和运行测试**，写明工作目录、可改文件、测试命令和停止条件。作为协调窗口时，Codex 仍只负责拆单和汇总。[查看分工示例与权限说明](docs/guide.md#让-codex-参与项目)
+
+![为指定 Codex 成员单独设置开发范围和测试命令](docs/images/codex-member.png)
 
 ## 可以做什么
 
@@ -16,21 +18,28 @@
 | 明确谁可以派单 | 直接批准一张任务，或指定一个窗口作为派单方。任务回报按编号追踪，支持撤回。 |
 | 连续领取 Grok 任务 | 配置可选收件接口后，每个目标最多排队 8 单。原对话重新等待时，按顺序投递。 |
 
-**项目协作**可以直接使用三个不同的 DSH 会话。也可以让 Codex 负责文字协调，让 DSH 和已登记的 Grok 负责执行或复核。Grok 参与项目需要[可选的小格任务接口](#可选的小格任务接口)。同批任务必须互不依赖，写入路径不能重叠。AgentDesk 检查计划声明，各窗口仍沿用原权限，路径约定无法隔离实际文件访问。
+**项目协作**可以直接使用三个不同的 DSH 会话，也可搭配 Codex 和已登记的 Grok。至少需要一名可执行开发任务的成员。Grok 参与项目需要[可选的小格任务接口](#可选的小格任务接口)。同批任务必须互不依赖，写入路径不能重叠。各窗口沿用原权限，AgentDesk 检查计划声明，填写范围不会创建操作系统沙箱。
+
+**讨论中断后可以原场续接。** Codex 或 Grok 等待发言时断线，工作台保留已完成的发言，暂停安排下一位。确认原会话已停止等待后，核对编号，将[续接指令](docs/guide.md#等待中断后续接讨论)发回原会话一次。请保持发起面板和 DSH 服务运行。
 
 ## 安装 Windows 版
 
 需要 Windows 10 或 11 x64、.NET Framework 4.8、已在本机成功启动过的 DSH 桌面端，以及 PowerShell 能找到的 `codex.exe`。DSH 插件要求 `>=0.3.0-rc.1 <0.4.0`。使用 Grok 时另需 Grok Build。
 
-1. 下载上面的 Windows ZIP 和校验文件。用 `Get-FileHash .\AgentDesk-4.8.0-Windows-x64.zip -Algorithm SHA256` 核对摘要。
-2. 首次安装时解压到计划长期保留的位置。**升级时保留原安装目录**，先备份，再将新版文件更新到含有原 `install.ps1` 的同一目录。Codex 仍会引用该目录，避免多套一层文件夹。
+1. 下载上面的 Windows ZIP 和校验文件。用 `Get-FileHash .\AgentDesk-4.8.2-Windows-x64.zip -Algorithm SHA256` 核对摘要。
+2. 首次安装时解压到计划长期保留的位置。**升级时保留原安装目录**，先等待任务和讨论结束，保存草稿、纪要和项目记录。备份后，将新版文件更新到含有原 `install.ps1` 的同一目录。Codex 仍会引用该目录，避免多套一层文件夹。
 3. 在含有 `install.ps1` 的目录打开 PowerShell。使用[小格任务接口](#可选的小格任务接口)的用户请先确认当前窗口已设置 `AGENTDESK_XIAOGE_SCRIPT`，升级时也要检查。核对脚本后运行以下命令。
 
 ```powershell
 .\install.ps1
 ```
 
-4. 等任务结束，保存草稿、纪要和项目记录。点击 DSH 顶栏的刷新按钮重新加载插件，若仍显示旧版，再正常退出并重新打开 DSH。让 Codex 和 Grok Build 重新加载 MCP 工具。从桌面快捷方式打开 **AgentDesk 多方协作台**，核对工作台和服务均显示 4.8.0。服务重载后，Grok 临时登记可能需要重新接入。
+4. 点击 DSH 顶栏的刷新按钮重新加载插件，若仍显示旧版，再正常退出并重新打开 DSH。从桌面快捷方式打开 **AgentDesk 多方协作台**，核对工作台和服务均显示 4.8.2。
+5. **重启 Codex**，让原会话加载项目成员工具 `bridge_project_work`。使用 Grok 时也请让 Grok Build 重载 MCP 工具。DSH 刷新后临时登记可能失效。若项目面板提示 **Grok 尚未登记**，请到工作台的 Grok 页接入原对话，再回项目面板刷新。
+
+**需要长时间值守时**，第 3 步可改用 `.\install.ps1 -LongWait`，将 Codex 的 `dsh` 服务单次工具调用上限设为 12 小时。该选项会单独注册服务，禁用插件时须[另行撤销此设置](docs/guide.md#配置-codex-长时间值守)。Grok 仍受自身客户端的时限约束。
+
+值守和等待发言时，AgentDesk 只向提供 `progressToken` 的本机客户端每 45 秒报告一次等待时长。进度通知不会调用模型或检查收件箱，接单仍靠事件触发。
 
 安装脚本会注册本地 Codex 插件、创建桌面快捷方式并更新 DSH 桌面配置。检测到 Grok Build 后还会注册 MCP 服务，可用 `.\install.ps1 -NoGrok` 跳过。非标准 DSH 安装位置可通过环境变量 `AGENTDESK_DSH_EXE` 指向 `DeepSeek Harness.exe`。详见[安装与维护](docs/guide.md#安装和维护)。
 
@@ -57,6 +66,7 @@ GitHub 自动生成的源码压缩包不含编译程序。请从仓库根目录�
 node tests/queue-recovery.mjs
 node tests/project-format.mjs
 node tests/project.mjs
+node tests/codex-member.mjs
 node tests/thread-pages.mjs
 node tests/standby.mjs
 node tests/attendance.mjs

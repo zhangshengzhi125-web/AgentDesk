@@ -80,7 +80,7 @@ function listen(bridge) {
   })
   server.on('error',()=>console.warn('[agentdesk] Windows pipe unavailable'))
   server.listen('\\\\.\\pipe\\'+name,()=>{
-    writeFileSync(temp,JSON.stringify({name,pid:process.pid,version:2,release:4,loadedVersion:build,instance,supportsProjects:true}),{mode:0o600})
+    writeFileSync(temp,JSON.stringify({name,pid:process.pid,version:2,release:4,loadedVersion:build,instance,supportsProjects:true,supportsCodexMembers:true}),{mode:0o600})
     renameSync(temp,file)
   })
   return ()=>{

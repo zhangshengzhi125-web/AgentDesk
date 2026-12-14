@@ -44,7 +44,7 @@ internal static class BridgeChecks
         var join=(Button)win.FindName("GrokJoin");
         var send=(Button)win.FindName("Send");
         var tasks=(Button)win.FindName("Tasks");
-        var empty=Json.Decode<Obj>(Json.Encode(new {release=4,loadedVersion="4.8.0",supportsTasks=true,supportsStandby=true,items=new object[0]}));
+        var empty=Json.Decode<Obj>(Json.Encode(new {release=4,loadedVersion="4.8.2",supportsTasks=true,supportsStandby=true,items=new object[0]}));
         desk.Catalog(empty);
         var sidebar=new GrokSidebar("请展开 Grok 侧边栏");
         desk.ShowSidebar(sidebar);
@@ -67,7 +67,7 @@ internal static class BridgeChecks
         Require(((TextBlock)win.FindName("Heading")).Text=="验收记录","preview title");
         Render(win,1016,710,"grok-discovery");
         var registered=new {id="desktop-00000000-0000-4000-a000-0000000000ab",title="验收记录",manual=true,project="Grok 桌面 · 已登记"};
-        var found=Json.Decode<Obj>(Json.Encode(new {release=4,loadedVersion="4.8.0",supportsTasks=true,supportsStandby=true,items=new[]{registered}}));
+        var found=Json.Decode<Obj>(Json.Encode(new {release=4,loadedVersion="4.8.2",supportsTasks=true,supportsStandby=true,items=new[]{registered}}));
         desk.Catalog(found);
         Require(list.Items.Count==2&&list.SelectedIndex==-1&&!input.IsEnabled&&!tasks.IsEnabled,"no target selected by display label");
         search.Text="示例项目";
@@ -124,7 +124,7 @@ internal static class BridgeChecks
         desk.Render(delivered);
         Require(banner.Visibility==Visibility.Collapsed&&input.Text=="下一条草稿","draft survives receipt transitions");
         Console.WriteLine("PASS: pending Grok notice, actual reply, timeout, target changes, draft and send state");
-        var sleeping=Json.Decode<Obj>(Json.Encode(new {release=4,supportsTasks=true,loadedVersion="4.8.0",items=new[]{new {id=registered.id,title="等待原会话恢复 · 0000ab",offline=true}}}));
+        var sleeping=Json.Decode<Obj>(Json.Encode(new {release=4,supportsTasks=true,loadedVersion="4.8.2",items=new[]{new {id=registered.id,title="等待原会话恢复 · 0000ab",offline=true}}}));
         search.Clear();
         desk.Catalog(sleeping);
         desk.Choose(registered.id,true);
@@ -590,6 +590,40 @@ internal static class BridgeChecks
         status["attendance"]=new Obj{{"codex",new Obj{{"state","listening"}}},{"grok",new Obj{{"state","writing"}}}};
         demo.Apply(status);
         Require(((Button)dialog.FindName("codexInvite")).Visibility==Visibility.Collapsed,"hide after joining");
+        var rejoinGrok=(Button)dialog.FindName("grokInvite");
+        var rejoinCodex=(Button)dialog.FindName("codexInvite");
+        var waitHelp=(TextBlock)dialog.FindName("AttendanceHelp");
+        status["round"]=2;status["count"]=3;
+        status["log"]=Json.Decode<Obj>(Json.Encode(result))["log"];
+        status["note"]="等待 Codex 回复…";
+        status["attendance"]=new Obj{{"codex",new Obj{{"state","writing"}}},{"grok",new Obj{{"state","disconnected"}}}};
+        demo.Apply(status);
+        Require(rejoinGrok.IsEnabled&&rejoinGrok.Visibility==Visibility.Visible&&rejoinGrok.Content.ToString().Contains("续接")&&
+            !rejoinCodex.IsEnabled&&((TextBlock)dialog.FindName("grokState")).Text.Contains("0000ab")&&
+            ((TextBlock)dialog.FindName("codexState")).Text.Contains("等待回复")&&((TextBlock)dialog.FindName("State")).Text==status.Str("note"),
+            "rejoin only the disconnected seat without replacing active turn status");
+        Require(((Button)dialog.FindName("Stop")).IsEnabled&&((CheckBox)dialog.FindName("grokGrant")).IsEnabled&&
+            !((ComboBox)dialog.FindName("grokTarget")).IsEnabled&&((Button)dialog.FindName("Copy")).IsEnabled&&waitHelp.Text.Contains("核对尾号"),
+            "keep original participants locked, minutes, revocation and stop available");
+        status["attendance"]=new Obj{{"codex",new Obj{{"state","disconnected"}}},{"grok",new Obj{{"state","disconnected"}}}};
+        status["note"]="等待 Grok 和 Codex 原会话续接。";
+        demo.Apply(status);
+        Render(dialog,884,617,"attendance-rejoin");
+        Require(rejoinCodex.IsEnabled&&rejoinGrok.IsEnabled&&((TextBlock)dialog.FindName("Heading")).Text.Contains("等待续接"),
+            "both original seats can rejoin this meeting");
+        foreach(var seat in new[]{"grok","codex"}){
+            var reconnect=MeetingWindow.Invite(seat,run,10,true);
+            Require(reconnect.Contains("meeting_id="+run)&&reconnect.Contains(seat=="grok"?"grok_attend":"bridge_attend")&&
+                reconnect.Contains("action=wait")&&reconnect.Contains("不补发")&&!reconnect.Contains(targets[seat])&&!reconnect.Contains("standby"),
+                "resume the same meeting without replay, task standby or hand-entered identities");
+        }
+        status["attendance"]=new Obj{{"codex",new Obj{{"state","listening"}}},{"grok",new Obj{{"state","listening"}}}};
+        status["note"]="等待 DSH 回复…";
+        demo.Apply(status);
+        Require(!rejoinCodex.IsEnabled&&!rejoinGrok.IsEnabled&&waitHelp.Visibility==Visibility.Collapsed&&
+            !((TextBlock)dialog.FindName("Heading")).Text.Contains("等待续接")&&((StackPanel)dialog.FindName("Entries")).Children.Count==3,
+            "resume clears prompts and preserves each speech once");
+        Console.WriteLine("PASS: original-seat reconnect, live turn status, preserved minutes and stop controls");
         status["state"]="stopped";
         demo.Apply(status);
         Require(((Border)dialog.FindName("AttendancePanel")).Visibility==Visibility.Collapsed,"remove after stop");

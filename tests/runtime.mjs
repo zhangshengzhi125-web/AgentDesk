@@ -201,7 +201,8 @@ async function checkMcp() {
     }finally{original.stdin.end()}
     if(process.argv.includes('--standby')){
       const {standby}=await import('./standby-runtime.mjs')
-      await standby({machine,program,home,env,call,name,run,pair,targets:{dsh:window_id,codex:result.targets.codex,grok:pair.id}})
+      await standby({machine,program,home,env,call,name,run,pair,targets:{dsh:window_id,codex:result.targets.codex,grok:pair.id},
+        fixtureStages:steps=>{script=steps;checkedStages.length=0}})
     }
     // A real monitor process receives only events; this test acts as the host model.
     const monitor=spawn(program,['--grok-monitor',pair.id],{windowsHide:true,env:{...process.env,AGENTDESK_DATA:home}})
@@ -235,7 +236,7 @@ async function checkMcp() {
       const finished=await notified(()=>call('meeting',{action:'status'}),v=>v.state!=='running')
       assert.equal(finished.count,4)
       assert.equal(new Set(finished.log.map(r=>r.messageId)).size,4)
-      assert.equal(finished.loadedVersion,'4.8.0')
+      assert.equal(finished.loadedVersion,'4.8.2')
       console.log('PASS: local monitor, two notifications, four unique statements, real DSH host, simulated Grok responder')
       const info=await call('read',{id:window_id})
       const task_id=randomUUID()

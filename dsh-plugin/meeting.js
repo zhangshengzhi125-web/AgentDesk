@@ -61,6 +61,10 @@ const turnMs=600000
 const ended={next:'stop',note:'本场发言已结束。请停止收件。'}
 const attendTools={grok:'grok_attend',codex:'bridge_attend'}
 const seat=()=>({seen:0,deadline:Date.now()+turnMs,turn:null,done:false})
+// A held MCP client must keep a live wait between turns. Its ticket replaces
+// that wait only while it writes a reply. A monitor has its own event channel.
+const disconnected=a=>a.live&&!a.done&&!a.turn?.received&&(!a.waiter||a.waiter.aborted)
+const waitingForRejoin=c=>Object.values(c.attendance).some(disconnected)
 const remaining=end=>Math.max(0,Math.ceil((end-Date.now())/1000))
 export class Meeting {
   constructor(bridge) {this.b=bridge;this.changes=new Changes()}
@@ -89,6 +93,10 @@ export class Meeting {
     const c=this.current
     const r=c?{id:c.id,state:c.state,round:c.round,rounds:c.rounds,continuous:c.continuous,closing:c.closing,
       speaker:c.speaker,count:c.log.length,note:c.note,author:c.author,chair:c.chair}:{state:'idle'}
+    if(this.active&&waitingForRejoin(c)){
+      const missing=Object.keys(c.attendance).filter(side=>disconnected(c.attendance[side]))
+      r.note='等待 '+missing.map(side=>names[side]).join('、')+' 原会话重新接入本场。已发出的请求仍有效，接入前暂停后续发言。'
+    }
     if(viewer){
       r.supportsLongMeetings=true
       r.supportsProjects=true
@@ -97,7 +105,7 @@ export class Meeting {
       r.standby=Object.fromEntries(Array.from(this.b.wake?.pending??[],([id,r])=>[id,r.scope]))
       if(c)Object.assign(r,page(c,q),{topic:c.topic,targets:{...c.targets},seats:[...c.seats],routes:{...c.routes}})
       for(const [side,a] of Object.entries(c?.attendance??{})){
-        const state=!this.active||a.done?'finished':a.turn?.received?'writing':a.monitor&&this.b.wake.sinks.has(c.targets[side])?'monitor':a.monitor?'paused':!a.seen?(a.notified?'notified':'invited'):'listening'
+        const state=!this.active||a.done?'finished':disconnected(a)?'disconnected':a.turn?.received?'writing':a.monitor&&this.b.wake.sinks.has(c.targets[side])?'monitor':a.monitor?'paused':!a.seen?(a.notified?'notified':'invited'):'listening'
         r.attendance[side]={state}
         if(state!=='finished'&&a.deadline)r.attendance[side].seconds=remaining(a.deadline)
       }
@@ -216,6 +224,9 @@ export class Meeting {
     if(a.deadline&&Date.now()>=a.deadline)fail('等待已超时，请查看讨论面板。')
     const turn=a.turn
     if(q.action==='wait'){
+      if(turn?.received)fail('本轮已领取。只按原 ticket 回复一次，不要重复收件。')
+      if((a.live||a.waiter)&&(!a.waiter||a.waiter!==q.signal))fail('请在原会话用本场参会指令接入实时等待。')
+      if(a.waiter&&!a.monitor)a.live=true
       const entering=!a.seen
       a.seen=Date.now()
       if(entering)this.changed()
@@ -223,7 +234,6 @@ export class Meeting {
         a.deadline=0
         return {next:'wait',note:'本场仍在进行。保持原编号，再调用 wait 等待，不要发言。'}
       }
-      if(turn.received)fail('本轮已领取。只按原 ticket 回复一次，不要重复收件。')
       turn.received=true
       c.note=names[side]+' 已收到第 '+c.round+' 轮，等待原对话回复。'
       this.changed()
@@ -280,6 +290,8 @@ export class Meeting {
     if(dsh(side)){
       let sent
       do{
+        // A busy DSH target can become free while another seat is offline.
+        while(waitingForRejoin(c))await this.changes.wait(this.changes.revision,signal)
         this.check(c);signal.throwIfAborted()
         const rev=b.activity.revision
         sent=await b.send(id,text,'多方讨论',signal,c.routes[side],undefined,true)
@@ -324,7 +336,7 @@ export class Meeting {
       const limit=AbortSignal.timeout(turnMs)
       for(;;){
         this.check(c)
-        if(c.attendance.grok)c.attendance.grok.monitor=!c.attendance.grok.notified&&b.wake.sinks.has(t.grok)
+        if(c.attendance.grok)c.attendance.grok.monitor=!c.attendance.grok.live&&!c.attendance.grok.notified&&b.wake.sinks.has(t.grok)
         for(const side of auto){
           const a=c.attendance[side]
           if(!a.seen&&!a.notified&&b.wake?.signal(t[side],'discussion',c.id))a.notified=true
@@ -354,6 +366,9 @@ export class Meeting {
     this.check(c)
     if(t.grok==='@new')t.grok=b.grok.create('多方讨论 · '+c.topic.slice(0,36))
     if(t.grok)await b.grok.ready(t.grok)
+    // Pause at the boundary, before creating the next turn or its deadline.
+    // Only an explicit wait from every missing seat can reopen this gate.
+    while(waitingForRejoin(c))await this.changes.wait(this.changes.revision,c.abort.signal)
     for(let r=1;c.continuous||r<=c.rounds;r++)for(const side of speakers(c.chair,r,c.rounds,c.seats)){
       this.check(c)
       if(!c.continuous&&c.log.length>=c.rounds*c.seats.length)fail('已达发言上限。')
@@ -368,6 +383,8 @@ export class Meeting {
       b.ledger?.speech(c,side,answer)
       c.log.push({side,round:r,text:clip(answer.trim(),6000),messageId:c.messageId,sentAt:c.sentAt,receivedAt:Date.now(),receipt:c.receipt})
       this.changed()
+      while(waitingForRejoin(c))await this.changes.wait(this.changes.revision,c.abort.signal)
+      this.check(c)
     }
     c.state='completed';c.note=c.chair==='human'?'本次授权已结束，请在下方填写你的总结。':c.author+' 已完成最后发言，本次授权已结束。';c.speaker=''
   }

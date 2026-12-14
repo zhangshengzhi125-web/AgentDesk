@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "agentdesk",
-  "version": "4.8.0",
+  "version": "4.8.2",
   "description": "独立打开多个 DSH 工作窗口，按项目选择路由和模型，与 Codex、Grok 讨论。",
   "extensions": {
     "com.openai": {

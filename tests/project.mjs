@@ -45,7 +45,8 @@ async function scenario(name,test){
   const route={provider:'offline',model:'fixture'}
   const team=Object.fromEntries(['lead',...'abcdefg'].map(k=>[k,{side:'dsh',id:'session-'+randomUUID(),route}]))
   const seats={lead:team.lead,a:team.a,b:team.b}
-  const codex={id:randomUUID(),side:'codex'}
+  const codexTeam=Array.from({length:3},()=>({id:randomUUID(),side:'codex'}))
+  const [codex]=codexTeam
   const g=new Grok({exe:'',home,room:home})
   const pair=g.pair('Synthetic Grok')
   const grok={id:pair.id,side:'grok'}
@@ -55,9 +56,9 @@ async function scenario(name,test){
   const delivered=[],inbox=[]
   let notify,direct=0
   const cx={
-    list:async()=>[{id:codex.id,title:'Synthetic Codex'}],
+    list:async()=>codexTeam.map(({id})=>({id,title:'Synthetic Codex'})),
     read:async()=>({busy:false,messages:[]}),
-    check:async id=>assert.equal(id,codex.id),
+    check:async id=>assert(codexTeam.some(row=>row.id===id)),
     send:async()=>{direct++;throw Error('A project must never fall back to a direct Codex write')},
     dispose(){}
   }
@@ -133,7 +134,7 @@ async function scenario(name,test){
       assert.equal(bridge.ledger.db.prepare('SELECT count(*) n FROM '+table).get().n,n,table)
     }
   }
-  const remote=(who,request)=>who===codex?bridge.dispatch({target:who.id,...request},'Codex'):
+  const remote=(who,request)=>who.side==='codex'?bridge.dispatch({target:who.id,...request},'Codex'):
     bridge.dispatch({code:pair.code,...request},'Grok')
   const arm=(who,project_id,extra={})=>remote(who,{op:'standby',project_id,scope:'task',expected:who.id,signal,hold:true,...extra})
   const claim=async(who,project_id,pending)=>{
@@ -166,7 +167,7 @@ async function scenario(name,test){
     }
   }
   try{
-    await Promise.race([test({options,seats,team,bridge,codex,grok,home,delivered,project,start,status,
+    await Promise.race([test({options,seats,team,bridge,codex,codexTeam,grok,home,delivered,project,start,status,
       state,wait,receive,reply,counts,arm,claim,remote,parallel,simultaneous}),timeout])
     assert.equal(direct,0)
     assert.equal(bridge.wake.pending.size,0)
@@ -176,11 +177,12 @@ async function scenario(name,test){
 }
 
 await scenario('desktop-only start, explicit approval and bounded distinct members',async({
-  project,options,seats,team,codex,grok,counts,status
+  project,options,seats,team,codex,codexTeam,grok,counts,status
 })=>{
   assert.equal((await status()).state,'idle')
   const catalog=await good(project('options'))
   assert.equal(catalog.maxMembers,7)
+  assert.equal(catalog.supportsCodexMembers,true)
   for(const member of [...Object.values(team),codex,grok])assert.ok(catalog.items.some(row=>row.id===member.id))
   assert(!JSON.stringify(catalog).includes('"code":'))
   for(const actor of ['Codex','DSH 助手','Grok','DSH']){
@@ -192,10 +194,12 @@ await scenario('desktop-only start, explicit approval and bounded distinct membe
   for(const bad of [
     {confirmed:false},{goal:' '},{scope:''},{criteria:''},{limit:0},{limit:13},{retries:-1},{retries:4},
     {members:{...seats,b:seats.a}},{members:{...seats,b:seats.lead}},
-    {members:{...seats,a:codex}},{members:{...seats,a:grok},sheet:'relative.txt'},
+    {members:{...seats,a:{...codex,development_scope:''}}},{members:{...seats,a:grok},sheet:'relative.txt'},
     {members:{lead:team.lead,a:team.a}},{members:{...seats,d:team.d}},
     {members:{...seats,unknown:team.c}},{members:{...team,h:grok}},
-    {members:{...team,g:team.c}},{members:{...team,g:team.lead}},{members:{...team,g:codex}},
+    {members:{...team,g:team.c}},{members:{...team,g:team.lead}},{members:{...team,g:{...codex,development_scope:'\t'}}},
+    {members:{...seats,lead:{...codex,development_scope:'lead cannot execute'}}},
+    {members:{...seats,a:codex,b:codexTeam[1]}},
     {members:{...team,g:{side:'grok',id:'desktop-'+randomUUID()}}},
     {members:{...team,g:{...team.g,route:{...team.g.route,model:'changed'}}}},
     {members:{...seats,b:{...seats.b,route:{...seats.b.route,model:'changed'}}}}
@@ -330,6 +334,7 @@ await scenario('Codex coordinator: project-bound wake, claim, receipt, rearm and
   await denied(arm(codex,undefined))
   await denied(arm(codex,id,{scope:'both'}))
   await denied(arm(codex,id,{expected:randomUUID()}))
+  await denied(arm(codex,id,{development_scope:'not allowed'}))
   const submit=await claim(codex,id,arm(codex,id))
   const done=await submit(plan('a'))
   assert.equal(done.continue_project,true)
@@ -342,6 +347,153 @@ await scenario('Codex coordinator: project-bound wake, claim, receipt, rearm and
   assert.equal((await state('review')).summary,'Coordinator report')
   assert.equal((await good(arm(codex,id))).next,'stop')
   counts(4)
+})
+
+const development_scope='Only fixture/src\r\nTest with node --test'
+await scenario('Codex member without development permission can only use the text review route',async({
+  project,options,start,seats,codex,arm,remote,reply,state,counts
+})=>{
+  const members={...seats,a:codex}
+  await denied(project('startParallel',{...options,parallel:2,members}))
+  await denied(arm(codex,undefined,{development_scope}))
+  const {id}=await start({members})
+  await denied(arm(codex,id,{development_scope}))
+  const pending=arm(codex,id)
+  await reply('lead',plan('b'))
+  await reply('b','Evidence')
+  const {task_id}=await good(pending)
+  const worker=(action,extra={})=>remote(codex,{op:'worker',task_id,action,...extra})
+  await denied(worker('claim',{developer:true,project_id:id}))
+  const claimed=await good(worker('claim'))
+  assert.equal(claimed.next,'review')
+  assert(claimed.task.includes('Evidence'))
+  assert(!Object.hasOwn(claimed,'development_scope'))
+  await denied(worker('status',{developer:true,project_id:id,ticket:claimed.ticket}))
+  assert((await good(worker('complete',{ticket:claimed.ticket,message:review()}))).delivered)
+  await reply('lead','Done')
+  await state('review')
+  counts(4)
+})
+
+await scenario('A Codex reviewer assigned a later implementation blocks the whole plan before delivery',async({
+  start,seats,codex,arm,reply,state,counts,delivered
+})=>{
+  const {id}=await start({members:{...seats,a:codex}})
+  const pending=arm(codex,id)
+  await reply('lead',plan('b','a'))
+  assert((await state('blocked')).note.includes('仅文字复核'))
+  assert.equal((await good(pending)).next,'stop')
+  assert.equal(delivered.length,1)
+  counts(1)
+})
+
+await scenario('Codex developer: exact project, original thread and scope, rework and text-only peer review',async({
+  start,seats,codex,grok,arm,remote,reply,state,counts,options,bridge
+})=>{
+  const {id,members}=await start({members:{...seats,a:{...codex,development_scope}}})
+  assert.equal(members.a.development_scope,development_scope)
+  for(const bad of [{},{development_scope:null},{development_scope:'different'},
+    {development_scope:development_scope.replace('\r\n','\n')},{development_scope,scope:'both'},
+    {development_scope,expected:randomUUID()},{development_scope,project_id:randomUUID()}])await denied(arm(codex,id,bad))
+  await denied(arm(grok,id,{development_scope}))
+  const prompt=await reply('lead',plan('a','b'))
+  assert(prompt.includes(development_scope))
+  const seen=new Set()
+  const work=async(next,stage,message)=>{
+    const event=await good(arm(codex,id,{development_scope}))
+    assert.equal(event.project_id,id)
+    assert.equal(event.next,'claim')
+    assert(!seen.has(event.task_id))
+    seen.add(event.task_id)
+    const worker=(action,extra={})=>remote(codex,{op:'worker',developer:true,project_id:id,task_id:event.task_id,action,...extra})
+    await denied(remote(codex,{op:'worker',task_id:event.task_id,action:'claim'}))
+    for(const bad of [{developer:false},{project_id:null},{project_id:randomUUID()},{target:randomUUID()}])await denied(worker('claim',bad))
+    const claimed=await good(worker('claim'))
+    assert.equal(claimed.next,next)
+    assert.equal(claimed.scope,options.scope)
+    assert.equal(claimed.development_scope,development_scope)
+    assert.equal(claimed.task_id,event.task_id)
+    assert.equal(claimed.project_id,id)
+    assert(claimed.task.includes(stage))
+    if(next==='execute')assert(claimed.task.includes(development_scope))
+    else assert(claimed.task.includes('开发授权不适用于复核'))
+    await denied(worker('claim'))
+    const receipt={ticket:claimed.ticket,message}
+    await denied(worker('status',{ticket:randomUUID()}))
+    await denied(worker('status',{...receipt,project_id:randomUUID()}))
+    await denied(remote(codex,{op:'worker',task_id:event.task_id,action:'complete',...receipt}))
+    assert.equal((await good(worker('status',{ticket:claimed.ticket}))).next,'continue')
+    const ack=await good(worker('complete',receipt))
+    assert.equal(ack.project_id,id)
+    assert(ack.delivered&&ack.continue_project)
+    await denied(worker('complete',receipt))
+  }
+  await work('execute','【执行】','First report')
+  assert((await reply('b',review('rework','Fixture incomplete'))).includes('First report'))
+  await work('execute','【返工】','Repaired')
+  assert((await reply('b',review())).includes('Repaired'))
+  await reply('b','Peer report')
+  await work('review','Peer report',review())
+  const last=arm(codex,id,{development_scope})
+  await reply('lead','Final summary')
+  assert.equal((await good(last)).next,'stop')
+  assert.equal((await state('review')).items[0].attempt,2)
+  assert.equal(bridge.tasks.busy('codex',codex.id),false)
+  counts(8)
+})
+
+await scenario('Stopping the project cancels a claimed Codex development task and rejects late delivery',async({
+  project,start,seats,codex,arm,remote,reply,state,counts
+})=>{
+  const {id}=await start({members:{...seats,b:{...codex,development_scope}}})
+  const pending=arm(codex,id,{development_scope})
+  await reply('lead',plan('b'))
+  const {task_id}=await good(pending)
+  const worker=(action,extra)=>remote(codex,{op:'worker',action,task_id,developer:true,project_id:id,...extra})
+  const {ticket,next}=await good(worker('claim'))
+  assert.equal(next,'execute')
+  await good(project('stop',{id}))
+  assert.equal((await good(worker('status',{ticket}))).next,'cancel')
+  const late=await good(worker('complete',{ticket,message:'Late output'}))
+  assert(!late.delivered&&!late.continue_project)
+  await denied(worker('complete',{ticket,message:'Replay'}))
+  assert.equal((await state('stopped')).items[0].report,'')
+  counts(2)
+})
+
+await scenario('Three Codex windows: parallel work grants stay separate and reviews never authorize execution',async({
+  parallel,codexTeam,arm,claim,remote,state,counts
+})=>{
+  const [lead,first,second]=codexTeam
+  const a={...first,development_scope:'Only src/item-1.js with fixture A tests'}
+  const b={...second,development_scope:'Only src/item-2.js with fixture B tests'}
+  const {id}=await parallel({members:{lead,a,b}})
+  await denied(arm(a,id,{development_scope:b.development_scope}))
+  const planReply=await claim(lead,id,arm(lead,id))
+  await planReply(batches('ab','ba'))
+  const summary=arm(lead,id)
+  const worker=async(who,other,expected)=>{
+    const {task_id}=await good(arm(who,id,{development_scope:who.development_scope}))
+    const request=(action,extra={})=>remote(who,{op:'worker',developer:true,project_id:id,task_id,action,...extra})
+    await denied(request('claim',{target:other.id}))
+    const job=await good(request('claim'))
+    assert.equal(job.next,expected)
+    assert.equal(job.development_scope,who.development_scope)
+    assert(!job.task.includes(other.development_scope))
+    const ticket={ticket:job.ticket}
+    await denied(request('status',{...ticket,target:other.id}))
+    assert.equal((await good(request('status',ticket))).next,'continue')
+    return async message=>assert((await good(request('complete',{...ticket,message}))).delivered)
+  }
+  for(const expected of ['execute','review']){
+    const [submitA,submitB]=await Promise.all([worker(a,b,expected),worker(b,a,expected)])
+    await submitB(expected==='execute'?'Fixture B':review())
+    await submitA(expected==='execute'?'Fixture A':review())
+  }
+  const summarize=await claim(lead,id,summary)
+  await summarize('Reviewed both')
+  assert.deepEqual((await state('review')).items.map(x=>x.report),['Fixture A','Fixture B'])
+  counts(6)
 })
 
 await scenario('Codex, DSH and Grok use project waits, cross-review and stop at final handoff',async({

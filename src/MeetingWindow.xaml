@@ -87,13 +87,13 @@
     <ProgressBar Name="Progress" Background="#EBEFF8" Foreground="#425FD8" BorderThickness="0" Height="4" Maximum="3"/>
     <Border Name="AttendancePanel" Background="#F1F5FD" CornerRadius="10" Margin="0,10,0,0" Padding="12,6,9,7" Visibility="Collapsed">
      <StackPanel>
-      <TextBlock Name="AttendanceHelp" Text="分别复制指令，发到对应的原对话，各发一次即可。" TextWrapping="Wrap" FontSize="13" Foreground="#354D83" Margin="0,3,0,5"/>
+      <TextBlock Name="AttendanceHelp" TextWrapping="Wrap" FontSize="13" Foreground="#354D83" Margin="0,3,0,5"/>
       <DockPanel Name="grokLine" Margin="0,3">
-       <Button Name="grokInvite" Content="复制 Grok 指令" Background="#3652B4" Foreground="White" FontSize="13" Width="126" Padding="8,6" DockPanel.Dock="Right"/>
+       <Button Name="grokInvite" Content="复制 Grok 指令" Background="#3652B4" Foreground="White" FontSize="13" MinWidth="126" Padding="8,6" DockPanel.Dock="Right"/>
        <TextBlock Name="grokState" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="13" Margin="0,0,8,0"/>
       </DockPanel>
       <DockPanel Name="codexLine" Margin="0,3">
-       <Button Name="codexInvite" Content="复制 Codex 指令" Background="#3652B4" Foreground="White" FontSize="13" Width="126" Padding="8,6" DockPanel.Dock="Right"/>
+       <Button Name="codexInvite" Content="复制 Codex 指令" Background="#3652B4" Foreground="White" FontSize="13" MinWidth="126" Padding="8,6" DockPanel.Dock="Right"/>
        <TextBlock Name="codexState" TextWrapping="Wrap" VerticalAlignment="Center" FontSize="13" Margin="0,0,8,0"/>
       </DockPanel>
      </StackPanel>

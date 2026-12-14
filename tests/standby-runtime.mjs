@@ -1,13 +1,13 @@
-import {spawn} from 'node:child_process'
+import {spawn,spawnSync} from 'node:child_process'
 import {createInterface} from 'node:readline'
-import {readFileSync} from 'node:fs'
+import {readFileSync,writeFileSync} from 'node:fs'
 import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import net from 'node:net'
 import assert from 'node:assert/strict'
 
 // Run only inside runtime.mjs, with the mock model and freshly generated IDs.
-export async function standby({machine,program,home,env,call,name,run,pair,targets}){
+export async function standby({machine,program,home,env,call,name,run,pair,targets,fixtureStages}){
   assert.ok(home.includes('runtime-')&&env.CODEX_HOME===join(home,'codex-test'))
   assert.equal(JSON.parse(readFileSync(join(home,'AgentDesk','host.json'))).name,name)
   const opts={...env}
@@ -29,7 +29,7 @@ export async function standby({machine,program,home,env,call,name,run,pair,targe
   })
   const subscription=net.createConnection('\\\\.\\pipe\\'+name,()=>subscription.write(JSON.stringify({op:'subscribe',owner:'standby-test',client:'desktop'})+'\n'))
   const events=createInterface({input:subscription})[Symbol.asyncIterator]()
-  const deadline=setTimeout(()=>{subscription.destroy();owner.kill()},45000)
+  const deadline=setTimeout(()=>{subscription.destroy();owner.kill()},80000)
   const state=()=>call('meeting',{action:'status'})
   const until=async test=>{
     for(;;){
@@ -165,6 +165,71 @@ export async function standby({machine,program,home,env,call,name,run,pair,targe
       assert.deepEqual(review.items.map(i=>[i.owner,i.reviewer,i.state]),[['a','c','复核通过'],['b','c','复核通过']])
       assert.equal((await project('accept',{id:project_id,revision:review.revision})).state,'accepted')
       console.log('PASS: parallel batch via Codex app-server, two DSH sessions, one shared Grok MCP reviewer with mock inbox and automatic standby release')
+      // A fresh project with the same synthetic chats, this time with Codex
+      // as a member. No code or commands from any model are ever evaluated.
+      assert.equal(options.supportsCodexMembers,true)
+      const scope='仅在测试目录操作。禁止安装依赖、联网或转派。'
+      const development_scope='仅可写入 member.test.mjs 并运行 node --test member.test.mjs'
+      fixtureStages([['拆分计划',JSON.stringify({items:[
+        {title:'本地测试',task:'验证示例结果',owner:'a'},
+        {title:'文字记录',task:'汇总示例结果',owner:'b'}
+      ]})],['项目总结','模拟项目验收材料已齐备']])
+      try{
+        const dev=await project('start',{members:{lead:member('dsh'),a:{...member('codex'),development_scope},b:member('grok')},
+          goal:'隔离开发及复核',scope,criteria:'测试通过且第二项完成复核',limit:2,retries:0,
+          confirmed:true,sheet:join(home,'standby.md'),report:home})
+        assert.ok(dev.ok,dev.error)
+        const id=dev.id,bind={scope:'task',expected:targets.codex,project_id:id}
+        await assert.rejects(cx('bridge_standby',bind))
+        await assert.rejects(cx('bridge_standby',{...bind,development_scope:'different'}))
+        const get=async next=>{
+          const signal=await cx('bridge_standby',{...bind,development_scope})
+          assert.equal(signal.next,'claim')
+          assert.equal(signal.project_id,id)
+          const task_id=signal.task_id
+          await assert.rejects(cx('bridge_review',{action:'claim',task_id}))
+          const invoke=(action,data={})=>cx('bridge_project_work',{action,task_id,project_id:id,...data})
+          const job=await invoke('claim')
+          assert.equal(job.next,next);assert.equal(job.project_id,id);assert.equal(job.task_id,task_id)
+          assert.equal(job.development_scope,development_scope);assert.equal(job.scope,scope)
+          await assert.rejects(invoke('claim'))
+          const ticket=job.ticket
+          const check=async()=>assert.equal((await invoke('status',{ticket})).next,'continue')
+          return {check,task:job.task,async submit(message){
+            await check()
+            const ack=await invoke('complete',{ticket,message})
+            assert.equal(ack.delivered,true);assert.equal(ack.project_id,id)
+            assert.equal(ack.continue_project,true)
+          }}
+        }
+        const grokStep=async message=>{
+          const signal=await gx('grok_standby',{scope:'task',expected:targets.grok,project_id:id})
+          assert.equal(signal.project_id,id)
+          const task_id=signal.task_id
+          const g=await gx('grok_work',{action:'claim',task_id})
+          assert.equal(g.project_id,id)
+          const ack=await gx('grok_work',{action:'complete',task_id,ticket:g.ticket,message})
+          assert.equal(ack.delivered,true)
+        }
+        const coding=await get('execute')
+        assert.ok(coding.task.includes('【执行】'))
+        await coding.check()
+        writeFileSync(join(home,'member.test.mjs'),"import assert from 'node:assert/strict'; assert.equal(2+3,5)\n",{flag:'wx'})
+        await coding.check()
+        const node=spawnSync(process.execPath,['--test','member.test.mjs'],{cwd:home,windowsHide:true,timeout:10000})
+        assert.equal(node.status,0)
+        await coding.submit('测试文件 member.test.mjs 已创建，node --test 通过。')
+        await grokStep('{"decision":"pass","reason":"样例测试通过"}')
+        await grokStep('第二项的隔离回报')
+        const reviewOnly=await get('review')
+        assert.ok(reviewOnly.task.includes('第二项的隔离回报'))
+        await reviewOnly.submit('{"decision":"pass","reason":"收到了第二项的隔离回报"}')
+        assert.equal((await cx('bridge_standby',{...bind,development_scope})).next,'stop')
+        const complete=await project('status')
+        assert.equal(complete.state,'review',complete.note)
+        assert.equal((await project('accept',{id,revision:complete.revision})).state,'accepted')
+        console.log('PASS: Codex app-server scoped member execution, fixture Node test, text-only review, denied scope mismatch and duplicate claim, stop after summary')
+      }finally{fixtureStages(null)}
     }
     const after=await rpc('thread/turns/list',{threadId:targets.codex,limit:5,itemsView:'full'})
     assert.equal(after.data.length,1)

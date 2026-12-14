@@ -69,6 +69,8 @@
        </StackPanel>
       </DockPanel>
       <TextBlock Name="MembersHint" Style="{StaticResource Minor}" Margin="0,5,0,0"/>
+      <TextBlock Name="GrokHint" Style="{StaticResource Minor}" Margin="0,4,0,0" Visibility="Collapsed" Foreground="#8A4B17"
+       Text="Grok 尚未登记。请到工作台的 Grok 页接入原对话，再回到这里点“刷新”。"/>
      </StackPanel>
      <ScrollViewer Name="MemberList" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
      <StackPanel Margin="18,0,18,12">
@@ -115,7 +117,7 @@
      <Border Background="#EFF4FE" CornerRadius="9" Padding="13,10">
       <StackPanel>
        <TextBlock Text="授权前请确认" FontWeight="SemiBold" Foreground="#2749AB" FontSize="13"/>
-       <TextBlock Style="{StaticResource Minor}" Margin="0,5,0,0" Text="项目计划、任务和回报会在所选窗口间共享。执行沿用原窗口权限，填写路径不会隔离文件访问。模型请求可能消耗额度。关闭面板后项目仍会继续。"/>
+       <TextBlock Style="{StaticResource Minor}" Margin="0,5,0,0" Text="项目计划、任务和回报会在所选窗口间共享。开发权限仅在项目与成员授权范围内有效。填写路径不会隔离文件访问。模型请求可能消耗额度。关闭面板后项目仍会继续。"/>
       </StackPanel>
      </Border>
     </StackPanel>

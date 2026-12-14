@@ -78,16 +78,24 @@ namespace AgentDesk
             var standby=new Obj{{"scope",new {type="string",@enum=new[]{"discussion","task","both"}}}};
             standby["expected"]=new {type="string",description="来自桌面值守指令的校验编号，不能更改本对话身份。"};
             standby["project_id"]=new {type="string",description="仅用于用户从项目面板复制的本项目 UUID，同时指定原 expected 和 scope=task。项目结束即停，不能跨服务续接。"};
+            if(!grokClient)standby["development_scope"]=new {type="string",minLength=1,maxLength=600,description="仅在用户向本原会话发送明确的项目开发授权时，逐字传入该成员的开发范围，同时指定 project_id、expected 和 scope=task。协调方、只读成员和普通值守必须省略。"};
             if(grokClient)standby["code"]=new {type="string",description="本对话的 grok_mail 配对码。"};
             if(grokClient)standby["recover"]=new {type="boolean",description="仅在用户明确要求仅任务值守跨 DSH 重启续接时设为 true，须提供 expected 完整原编号。只续接本次尚未返回的等待，停止或客户端断开后不自行启动。"};
             group.Add(Tool(grokClient?"grok_standby":"bridge_standby",
                 "仅在用户明确要求本对话值守时连接一次。按用户范围选择 discussion 仅讨论、task 仅接单、both 两者。保持等待，不设定时，不轮询。next=attend 时仅用收到的 meeting_id 调用 "+
-                (grokClient?"grok_attend":"bridge_attend")+"。next=claim 时仅凭 task_id 用 "+(grokClient?"grok_work":"bridge_review")+
+                (grokClient?"grok_attend":"bridge_attend")+"。next=claim 时，仅用通知中的 task_id"+(grokClient?" 调用 grok_work":"。本次已指定 development_scope 时须附原 project_id 调用 bridge_project_work，否则调用 bridge_review")+
                 " 申请领取。项目单先核对 project_id，仅在用户授权项目值守且本单 delivered 和 continue_project 均为 true 时才按原参数再等。绝不执行讨论指令。普通值守仅用户要求持续时才在正常完成后再次等待。断线、超时、撤销、异常或用户叫停立即停止。",
                 standby,false,grokClient?new[]{"scope","code"}:new[]{"scope"}));
             if(!grokClient)group.Add(Tool("bridge_review","仅凭本对话 bridge_standby 收到的 task_id 用 claim 领取一次。项目单须核对 project_id。next=review 时只分析本单提供的文字，不调用其他工具、不执行命令或修改文件、不分享私有上下文。用原 ticket 查询 status，收到 cancel 就停止。用 complete、cancelled 或 fail 和 message 提交一次，禁止转派。",new {
                 action=new {type="string",@enum=new[]{"claim","status","complete","fail","cancelled"}},task_id=new {type="string"},ticket=new {type="string"},message=new {type="string",maxLength=12000}
             },false,"action","task_id"));
+            if(!grokClient)group.Add(Tool("bridge_project_work","仅供用户在本原会话单独授权开发的项目成员。仅凭指定 development_scope 的 bridge_standby 通知，用同一 project_id 和 task_id 领取一次。核对两项编号、scope 和 development_scope。next=review 只复核文字，禁止操作文件或运行命令。仅 next=execute 且每次操作前凭原 ticket 查 status 得到 continue 时，可在用户明确的项目范围、成员开发范围、本单要求和原有权限的交集内开发和测试。回报前再核对状态，撤权即停。只回报一次，不转派、不扩大权限。",new {
+                action=new {type="string",@enum=new[]{"claim","status","complete","fail","cancelled"}},
+                project_id=new {type="string",description="本原会话已授权开发的项目 UUID。"},
+                task_id=new {type="string",description="本项目本次值守通知的任务 UUID。"},
+                ticket=new {type="string",description="领取后按原样提供本单回执编号。"},
+                message=new {type="string",minLength=1,maxLength=12000,description="仅在 complete、fail 或 cancelled 时提交本单可分享的结果或停止原因。"}
+            },false,"action","project_id","task_id"));
             var dispatch=new Obj{
                 {"action",new {type="string",@enum=new[]{"targets","assign","status"}}},
                 {"grant_id",new {type="string"}},{"task_id",new {type="string"}},
@@ -140,10 +148,52 @@ namespace AgentDesk
             var request=new {op="attend",action=submit?"reply":"wait",hold=!submit,code,meeting_id=meeting,target=grokClient?null:hostThread,ticket=args.Str("ticket"),message};
             return Live.Invoke(null,null,request:request,client:grokClient?"Grok":"Codex",token:cancel,hold:!submit);
         }
+        static bool ProjectId(string value)
+        {
+            Guid parsed;
+            return value!=null&&value.Length==36&&Guid.TryParseExact(value,"D",out parsed);
+        }
+        static bool DevelopmentScope(string value)
+        {
+            return !String.IsNullOrWhiteSpace(value)&&value.Length<=600&&
+                !value.Any(c=>(Char.IsControl(c)&&c!='\r'&&c!='\n')||
+                    (c>='\u202a'&&c<='\u202e')||(c>='\u2066'&&c<='\u2069'));
+        }
+        // Developer seats have a dedicated request and cannot fall back to
+        // ordinary read-only claims, even on hosts with an older protocol.
+        static Obj ProjectWork(Obj args,CancellationToken cancel,string hostThread)
+        {
+            string action=args.Str("action"),project_id=args.Str("project_id"),task_id=args.Str("task_id");
+            string ticket=args.Str("ticket"),message=args.Str("message");
+            if(!ProjectId(hostThread)||!ProjectId(project_id)||!ProjectId(task_id))
+                throw new BridgeException("请核对原 Codex 会话、项目和本单编号。");
+            var keys=new List<string>{"action","project_id","task_id"};
+            if(action!="claim"){
+                if(!ProjectId(ticket))throw new BridgeException("请使用本单原始回执编号。");
+                keys.Add("ticket");
+                if(action!="status"){
+                    if(!new[]{"complete","fail","cancelled"}.Contains(action)||String.IsNullOrWhiteSpace(message)||
+                        message.Length>12000||message.Contains("\0"))throw new BridgeException("请核对本单回报动作和内容。");
+                    keys.Add("message");
+                }
+            }
+            Only(args,keys.ToArray());
+            var result=Live.Invoke(null,null,request:new {op="worker",action,target=hostThread,project_id,task_id,developer=true,ticket,message},
+                client:"Codex",token:cancel,endpoint:Live.Endpoint(true,true));
+            string next=result.Str("next");
+            if(action=="claim"&&(result.Str("project_id")!=project_id||result.Str("task_id")!=task_id||
+                (next!="execute"&&next!="review")||!ProjectId(result.Str("ticket"))||
+                !DevelopmentScope(result.Str("development_scope"))||String.IsNullOrWhiteSpace(result.Str("scope"))||
+                String.IsNullOrWhiteSpace(result.Str("task"))))
+                throw new BridgeException("项目单或授权范围未能确认，请停止操作并核对原单，禁止重复领取。");
+            if(action=="status"&&next!="continue"&&next!="cancel")
+                throw new BridgeException("未能确认本单仍有效，请立即停止操作。");
+            return result;
+        }
         public static object Call(string name, Obj args, CancellationToken cancel,bool grokClient=false,string hostThread=null)
         {
             if(name==(grokClient?"grok_standby":"bridge_standby")){
-                Only(args,grokClient?new[]{"scope","code","expected","recover","project_id"}:new[]{"scope","expected","project_id"});
+                Only(args,grokClient?new[]{"scope","code","expected","recover","project_id"}:new[]{"scope","expected","project_id","development_scope"});
                 Guid parsed;var code=args.Str("code");var scope=args.Str("scope");
                 string project_id=args.Str("project_id");
                 if(args.ContainsKey("project_id")&&(!Guid.TryParseExact(project_id,"D",out parsed)||scope!="task"||
@@ -152,6 +202,13 @@ namespace AgentDesk
                 if(!new[]{"discussion","task","both"}.Contains(scope))throw new BridgeException("请明确值守范围。");
                 if(grokClient&&(code==null||code.Length!=24||!code.All(Uri.IsHexDigit)))throw new BridgeException("请先登记本 Grok 原会话。");
                 if(!grokClient&&!Guid.TryParseExact(hostThread,"D",out parsed))throw new BridgeException("仅允许当前 Codex 原会话值守。");
+                if(!grokClient&&args.ContainsKey("development_scope")){
+                    string expected=args.Str("expected"),development_scope=args.Str("development_scope");
+                    if(!ProjectId(project_id)||!ProjectId(hostThread)||expected!=hostThread||!DevelopmentScope(development_scope))
+                        throw new BridgeException("开发值守须在指定原会话中提供本项目编号及完整的成员开发范围。");
+                    return Live.Invoke(null,null,request:new {op="standby",scope,project_id,development_scope,expected,target=hostThread,hold=true},
+                        client:"Codex",token:cancel,hold:true,endpoint:Live.Endpoint(true,true));
+                }
                 if(grokClient&&Object.Equals(args.Get("recover"),true)){
                     string expected=args.Str("expected")??"";
                     if(scope!="task"||!expected.StartsWith("desktop-",StringComparison.Ordinal)||!Guid.TryParseExact(expected.Substring(8),"D",out parsed))
@@ -161,6 +218,7 @@ namespace AgentDesk
                 return Live.Invoke(null,null,request:new {op="standby",scope,project_id,code,expected=args.Str("expected"),target=grokClient?null:hostThread,hold=true},
                     client:grokClient?"Grok":"Codex",token:cancel,hold:true,endpoint:project_id==null?null:Live.Endpoint(true));
             }
+            if(!grokClient&&name=="bridge_project_work")return ProjectWork(args,cancel,hostThread);
             if(!grokClient&&name=="bridge_review"){
                 Guid parsed;var action=args.Str("action");
                 Only(args,"action","task_id","ticket","message");
@@ -220,7 +278,7 @@ namespace AgentDesk
                     var p = Profile.Load();
                     Obj live=null;
                     try { live=Live.Invoke("dsh","status",fromCodex:true,token:cancel); }catch(BridgeException){}
-                    return new { installed = true, version, bridge_version="4.8.0",loaded_version=live.Str("loadedVersion"),instance=live.Str("instance"),provider = p.Provider, model = p.Model, mode = "独立会话只读，原窗口沿用原权限", desktop_connected=live!=null, network_tested = false };
+                    return new { installed = true, version, bridge_version="4.8.2",loaded_version=live.Str("loadedVersion"),instance=live.Str("instance"),provider = p.Provider, model = p.Model, mode = "独立会话只读，原窗口沿用原权限", desktop_connected=live!=null, network_tested = false };
                 case "dsh_chat":
                     Only(args, "message", "session_id");
                     string message = args.Str("message");
@@ -260,6 +318,53 @@ namespace AgentDesk
         void Result(object id, object result) { Write(new { jsonrpc = "2.0", id, result }); }
         void Fail(object id, int code, string message) { Write(new { jsonrpc = "2.0", id, error = new { code, message } }); }
 
+        // Progress is local to this one MCP call. It never touches the pipe,
+        // consumes a notification, starts another model turn or restarts a wait.
+        sealed class WaitProgress : IDisposable
+        {
+            readonly Mcp owner;
+            readonly object key;
+            readonly CancellationToken cancel;
+            readonly System.Diagnostics.Stopwatch watch = System.Diagnostics.Stopwatch.StartNew();
+            readonly Timer timer;
+            long last;
+            bool closed;
+
+            public WaitProgress(Mcp owner,object key,CancellationToken cancel)
+            {
+                this.owner=owner; this.key=key; this.cancel=cancel;
+                timer=new Timer(Tick,null,45000,45000);
+            }
+            void Tick(object unused)
+            {
+                // Serialize with Dispose and the final response, including a
+                // tick already queued on the thread pool when the call ends.
+                lock(owner.output) {
+                    long elapsed=watch.ElapsedMilliseconds/1000;
+                    if(closed||cancel.IsCancellationRequested||elapsed<=last)return;
+                    last=elapsed;
+                    try {
+                        owner.Write(new {jsonrpc="2.0",method="notifications/progress",
+                            @params=new {progressToken=key, progress=elapsed,
+                                message="等待原会话事件，已连接 "+elapsed+" 秒。"}});
+                    } catch(IOException){Dispose();}
+                      catch(ObjectDisposedException){Dispose();}
+                }
+            }
+            public void Dispose()
+            {
+                lock(owner.output) { closed=true; timer.Dispose(); }
+            }
+        }
+        IDisposable TrackWait(string name,Obj args,Obj meta,CancellationToken cancel)
+        {
+            if(name!=(grok?"grok_standby":"bridge_standby")&&
+               !(name==(grok?"grok_attend":"bridge_attend")&&args.Str("action")=="wait"))return null;
+            object key=meta.Get("progressToken");
+            if(!(key is string||key is int||key is long||key is decimal||key is double))return null;
+            return new WaitProgress(this,key,cancel);
+        }
+
         void Dispatch(Obj request)
         {
             object id = request.Get("id");
@@ -280,7 +385,7 @@ namespace AgentDesk
                     string requested = param.Str("protocolVersion");
                     Result(id, new { protocolVersion = Versions.Contains(requested) ? requested : Versions[0],
                         capabilities = new { tools = new { listChanged = false } },
-                        serverInfo = new { name = grok?"agentdesk-grok":"agentdesk", version = "4.8.0" } });
+                        serverInfo = new { name = grok?"agentdesk-grok":"agentdesk", version = "4.8.2" } });
                     break;
                 case "ping": Result(id, new {}); break;
                 case "tools/list": Result(id, new { tools = grok?Added(true):Tools.Concat(Added(false)).ToArray() }); break;
@@ -300,7 +405,11 @@ namespace AgentDesk
                         {
                             string text;
                             bool isError = false;
-                            try { text = Json.Encode(Call(name, args, token.Token,grok,(param.Get("_meta") as Obj).Str("threadId"))); }
+                            try {
+                                var meta=param.Get("_meta") as Obj;
+                                using(TrackWait(name,args,meta,token.Token))
+                                    text=Json.Encode(Call(name,args,token.Token,grok,meta.Str("threadId")));
+                            }
                             catch (Exception ex) { text = Harness.SafeError(ex); isError = true; }
                             if (!token.IsCancellationRequested)
                                 Result(id, new { content = new[] { new { type = "text", text } }, isError });

@@ -84,9 +84,14 @@ try{
   const waitingForTurn=cod({op:'attend',action:'wait',meeting_id:run.id,hold:true,signal:client.signal})
   await denied(cod({op:'attend',action:'wait',meeting_id:run.id,hold:true,signal:new AbortController().signal}))
   client.abort()
-  await waitingForTurn
+  await denied(guarded(waitingForTurn))
+  const paused=b.meeting.status(true)
+  assert.equal(paused.state,'running')
+  assert.equal(paused.attendance.codex.state,'disconnected')
+  assert.equal(paused.count,0)
+  assert.ok(b.meeting.stop(run.id))
   await b.meeting.current.finished
   assert.equal(b.meeting.current.state,'stopped')
   assert.equal(b.meeting.current.log.length,0)
-  console.log('PASS: cancelled waiting call halts discussion; no unconfirmed delivery')
+  console.log('PASS: cancelled wait holds discussion until explicit stop; no unconfirmed delivery')
 }finally{clearTimeout(watchdog);b.dispose()}

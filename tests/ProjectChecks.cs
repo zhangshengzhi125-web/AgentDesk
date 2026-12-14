@@ -19,6 +19,90 @@ public static class ProjectChecks {
       var png=new PngBitmapEncoder();png.Frames.Add(BitmapFrame.Create(bitmap));
       using(var file=File.Create(".build/"+name+".png"))png.Save(file);
     }
+    static void CodexMembers(){
+      var project=new ProjectWindow("修复分页功能并补齐末页测试。");
+      var w=project.Window;
+      Func<string,ComboBox> select=n=>(ComboBox)w.FindName(n);
+      Func<string,TextBox> edit=n=>(TextBox)w.FindName(n);
+      Func<string,CheckBox> check=n=>(CheckBox)w.FindName(n);
+      Func<string,TextBlock> note=n=>(TextBlock)w.FindName(n);
+      Func<string,Button> button=n=>(Button)w.FindName(n);
+      var lead=new {side="dsh",id="session-111aaa",title="DSH · 项目协调 · 111aaa",route=new {provider="示例服务",model="规划模型"}};
+      var a=new {side="codex",id="11111111-1111-4111-8123-11111112ab34",title="Codex · 分页开发 · 12ab34"};
+      var b=new {side="codex",id="22222222-2222-4222-8345-22222223bc45",title="Codex · 测试复核 · 23bc45"};
+      var c=new {side="dsh",id="session-444ddd",title="DSH · 数据校验 · 444ddd",route=lead.route};
+      var grok=new {side="grok",id="desktop-99999999-5555-4555-8555-99999999cdef",title="Grok · 统计模块 · 99cdef"};
+      var catalog=Row(new {supportsCodexMembers=true,maxMembers=7,maxParallel=4,items=new object[]{lead,a,b,c}});
+      project.Render(Row(new {state="idle"}));
+      project.Catalog(catalog);
+      Check(note("GrokHint").Visibility==Visibility.Visible&&note("GrokHint").Text.Contains("刷新"),"registration help when Grok missing");
+      Check(select("A").Items.Count==4&&select("B").Items.Count==4,"Codex offered for each member");
+      select("Lead").SelectedIndex=0;select("A").SelectedIndex=1;select("B").SelectedIndex=2;
+      var allow=check("DevelopA");var consent=check("Consent");
+      const string projectScope="仅改示例项目的分页和测试文件，使用本地测试，不安装依赖。";
+      const string personal=@"在 C:\Demo 只改 paging.mjs，运行 node --test paging.test.mjs，需要新增依赖就停止。";
+      edit("Scope").Text=projectScope;
+      edit("Criteria").Text="空列表与末页均有测试记录，逐项复核结果。";
+      Check(!consent.IsEnabled&&allow.Visibility==Visibility.Visible&&allow.IsChecked==false&&
+        check("DevelopB").IsChecked==false&&w.FindName("DevelopLead")==null,"no execution by default, no development for coordinator");
+      allow.IsChecked=true;
+      Check(!consent.IsEnabled&&note("State").Text.Contains("成员 A")&&edit("DevelopmentA").MaxLength==600,"Codex requires separate scope");
+      edit("DevelopmentA").Text="    ";Check(!consent.IsEnabled,"no whitespace-only grant");
+      edit("DevelopmentA").Text="允许\t测试";Check(!consent.IsEnabled,"reject control characters before approval");
+      edit("Scope").Text=projectScope+"\r\n越界即停。";
+      edit("DevelopmentA").Text=personal+"\r\n不得转派。";
+      consent.IsChecked=true;
+      var multiline=Row(project.StartRequest());
+      Check(multiline.Str("scope")==projectScope+"\n越界即停。"&&
+        ((Obj)((Obj)multiline.Get("members")).Get("a")).Str("development_scope")==personal+"\n不得转派。","same LF representation for copied project and member scopes");
+      edit("Scope").Text=projectScope;
+      edit("DevelopmentA").Text=personal;
+      Check(consent.IsEnabled&&!button("Start").IsEnabled&&select("Parallel").Items.Count==1,"text-only reviewer cannot run a second job");
+      Render(w,994,723,"codex-member");
+      Render(w,870,585,"codex-member-compact");
+      var scroll=(ScrollViewer)w.FindName("MemberList");
+      Check(scroll.ScrollableHeight>0,"member scope is scrollable on small layouts");
+      scroll.ScrollToEnd();Render(w,870,585,"codex-member-scroll");
+      Check(scroll.VerticalOffset>0&&button("Start").ActualHeight>0,"small layout reaches final member and approval");
+      consent.IsChecked=true;
+      var seats=(Obj)Row(project.StartRequest()).Get("members");
+      Check(((Obj)seats.Get("a")).Str("development_scope")==personal&&!((Obj)seats.Get("lead")).ContainsKey("development_scope")&&
+        !((Obj)seats.Get("b")).ContainsKey("development_scope"),"only opted-in Codex member receives authority");
+      Check(project.Confirmation().Contains(personal)&&project.Confirmation().Contains(projectScope),"explicit project and member scopes before launch");
+      edit("DevelopmentA").AppendText(" 先检查状态。");
+      Check(!consent.IsChecked.Value,"scope change clears final consent");
+      consent.IsChecked=true;check("DevelopB").IsChecked=true;
+      Check(!consent.IsChecked.Value&&!consent.IsEnabled,"second Codex requires its own permission");
+      edit("DevelopmentB").Text="只改统计测试。";select("Parallel").SelectedItem=2;consent.IsChecked=true;
+      check("DevelopB").IsChecked=false;
+      Check(!consent.IsChecked.Value&&edit("DevelopmentB").Text==""&&(int)select("Parallel").SelectedItem==1,"disable clears scope and lowers parallel cap");
+      select("A").SelectedIndex=2;
+      Check(!allow.IsChecked.Value&&edit("DevelopmentA").Text==""&&!consent.IsEnabled,"no scope transfer when changing original conversation");
+      select("A").SelectedIndex=3;
+      Check(allow.Visibility==Visibility.Collapsed&&consent.IsEnabled,"DSH can execute while Codex reviews");
+      ((Button)w.FindName("AddMember")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+      select("C").SelectedIndex=1;check("DevelopC").IsChecked=true;edit("DevelopmentC").Text=personal;consent.IsChecked=true;
+      button("RemoveB").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+      Check(!consent.IsChecked.Value&&!check("DevelopB").IsChecked.Value&&!check("DevelopC").IsChecked.Value&&
+        edit("DevelopmentC").Text==""&&select("B").SelectedIndex==1,"shifted member must be re-authorized");
+      check("DevelopB").IsChecked=true;edit("DevelopmentB").Text=personal;
+      project.Catalog(Row(new {maxMembers=7,maxParallel=4,items=new object[]{lead,a,b,c,grok}}));
+      Check(note("GrokHint").Visibility==Visibility.Collapsed&&select("B").SelectedIndex==-1&&
+        select("A").Items.Count==3&&edit("DevelopmentB").Text==""&&!consent.IsEnabled,"downgrade removes Codex grants and registered Grok hides hint");
+      const string id="88888888-8888-4888-8888-888888123def";
+      var active=Row(new {state="waiting",id,members=seats,scope=projectScope,goal="分页开发",criteria="核对测试结果",limit=4,retries=1,items=new object[0]});
+      project.Render(active);
+      Check(!allow.IsEnabled&&allow.Visibility==Visibility.Collapsed&&button("DutyA").IsEnabled&&button("DutyB").IsEnabled&&
+        project.Record().Contains(personal)&&note("HintB").Text.Contains("仅文字复核"),"member scopes visible after reload, grants locked");
+      var instruction=ProjectWindow.Standby("codex",a.id,id,personal,projectScope);
+      Check(instruction.Contains(personal)&&instruction.Contains(projectScope)&&instruction.Contains("development_scope")&&
+        instruction.Contains("expected="+a.id)&&instruction.Contains("project_id="+id)&&instruction.Contains("bridge_project_work")&&
+        !instruction.Contains("bridge_review")&&instruction.Contains("next=execute")&&instruction.Contains("next=review")&&
+        instruction.Contains("next=continue")&&instruction.Contains("continue_project=true"),"project-only Codex development, review and status instructions");
+      Check(!ProjectWindow.Standby("codex",b.id,id).Contains("bridge_project_work"),"read-only member stays on review tool");
+      w.Close();
+      Console.WriteLine("PASS: scoped Codex development, read-only peer, independent grant resets, registration help and compact layout");
+    }
     public static void Run(){
       // Do not show or raise Loaded. These fixtures never open a live service.
       var p=new ProjectWindow("修复分页与任务统计，提交两份测试报告。");
@@ -37,7 +121,7 @@ public static class ProjectChecks {
       var options=Row(new {maxMembers=7,maxParallel=4,items=new object[]{lead,a,b,c}});
       p.Render(Row(new {state="idle"}));p.Catalog(options);
       Check(select("Lead").SelectedIndex<0&&!consent.IsEnabled&&!button("Start").IsEnabled,"empty default");
-      Check(select("A").Items.Count==3&&select("Lead").Items.Count==4,"only coordinator may be Codex");
+      Check(select("A").Items.Count==3&&select("Lead").Items.Count==4,"old service only accepts a Codex coordinator");
       Check(edit("Goal").Text.StartsWith("修复分页")&&(int)select("Limit").SelectedItem==4&&(int)select("Retries").SelectedItem==1,"seed and limits");
       select("Lead").SelectedIndex=0;select("A").SelectedIndex=0;select("B").SelectedIndex=0;
       edit("Scope").Text="仅改测试目录中的分页和统计模块。权限不足或需要新增依赖时停止。";
@@ -84,7 +168,7 @@ public static class ProjectChecks {
       p.Catalog(expanded);
       Check(button("AddMember").IsEnabled&&label("Count").Text.StartsWith("3 / 8"),"new service supports eight windows");
       consent.IsChecked=true;click("AddMember");
-      Check(!consent.IsChecked.Value&&!consent.IsEnabled&&select("C").Items.Count==7,"adding a member revokes consent, excludes Codex");
+      Check(!consent.IsChecked.Value&&!consent.IsEnabled&&select("C").Items.Count==7,"adding a member revokes consent and keeps legacy limits");
       select("C").SelectedIndex=1;Check(!consent.IsEnabled,"late slot duplicate rejected");
       select("C").SelectedIndex=2;consent.IsChecked=true;
       Check(Row(p.StartRequest()).Str("action")=="startGroup","four or more users require group operation");
@@ -122,7 +206,8 @@ public static class ProjectChecks {
       Check(Row(p.StartRequest()).Str("action")=="startGroup","old service remains sequential");
       p.Catalog(Row(new {items=team}));
       Check(!consent.IsChecked.Value&&!consent.IsEnabled&&select("G").SelectedIndex==6&&label("State").Text.Contains("升级"),"service downgrade preserves draft without starting it");
-      p.Catalog(expanded);
+      p.Catalog(Row(new {supportsCodexMembers=true,maxMembers=7,maxParallel=4,items=team}));
+      Check(select("G").Items.Count==8 && select("G").SelectedIndex==7 && !consent.IsChecked.Value,"upgrade keeps the final Grok selection by identity and resets consent");
       select("Limit").SelectedItem=4;
       Render(w,994,723,"project-expanded");
       select("Parallel").SelectedItem=2;
@@ -207,5 +292,6 @@ public static class ProjectChecks {
       Check(!button("DutyG").IsEnabled&&!button("Stop").IsEnabled&&p.Record().Contains(g.id),"detached large project preserves record only");
       w.Close();
       Console.WriteLine("PASS: project roles, consent invalidation, project-scoped standby, event selection, manual acceptance and service reset");
+      CodexMembers();
     }
 }

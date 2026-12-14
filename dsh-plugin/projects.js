@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto'
 import {isAbsolute} from 'node:path'
 import {fail,PublicError} from './codex.js'
-import {parsePlan,parseReview,makePrompt,memberKeys,maxMembers,maxParallel} from './project-format.js'
+import {parsePlan,parseReview,makePrompt,memberKeys,canDevelop,maxMembers,maxParallel} from './project-format.js'
 
 const roleName=role=>role==='lead'?'协调方':'窗口 '+role.toUpperCase()
 const stageName={plan:'拆分计划',implement:'开发',review:'交叉复核',summary:'交付总结'}
@@ -29,9 +29,15 @@ export class Projects {
     const p=this.current
     return !!isLive(p)&&p.id!==projectId&&Object.values(p.members).some(m=>same(m,side,id))
   }
-  canWait(id,side,target){
+  canWait(id,side,target,request){
     const p=this.current
-    if(p?.id!==id||!Object.values(p.members).some(m=>same(m,side,target)))fail('项目编号或值守窗口不匹配。')
+    const member=p?.id===id&&Object.values(p.members).find(m=>same(m,side,target))
+    if(!member)fail('项目编号或值守窗口不匹配。')
+    // A wait must repeat exactly the per-member scope chosen on the desktop.
+    // The in-process completion check has no incoming standby request.
+    if(request&&(Object.hasOwn(request,'development_scope')!==Object.hasOwn(member,'development_scope')||
+        request.development_scope!==member.development_scope))
+      fail('开发授权未匹配，请在原会话使用本项目为该成员生成的完整指令。')
     return !!isLive(p)
   }
   issuing(step,side,id){
@@ -58,7 +64,7 @@ export class Projects {
     append('dsh',dsh.slice(0,200))
     append('grok',this.b.grok.local.values())
     append('codex',codex)
-    return {items,maxMembers,maxParallel}
+    return {items,maxMembers,maxParallel,supportsCodexMembers:true}
   }
   update(p,note,task_id){
     p.revision++
@@ -104,8 +110,10 @@ export class Projects {
       criteria:input(q.criteria,1000,'验收标准'),members:{},limit:q.limit,retries:q.retries,sheet:'',report:'',
       state:'running',kind:'plan',stage:stageName.plan,current:0,items:[],events:[],summary:'',abort:new AbortController(),
       steps:new Map(),parallel:q.parallel===undefined?1:q.parallel,batch:0}
-    const roles=['lead',...memberKeys(q.members)]
-    if(q.action==='startParallel'?!inRange(p.parallel,2,Math.min(maxParallel,roles.length-1,q.limit)):p.parallel!==1)
+    const workers=memberKeys(q.members)
+    const roles=['lead',...workers]
+    const developers=workers.filter(k=>canDevelop(q.members[k])).length
+    if(q.action==='startParallel'?!inRange(p.parallel,2,Math.min(maxParallel,developers,q.limit)):p.parallel!==1)
       fail('请确认并行上限，不能超过执行成员数、拆单上限或 '+maxParallel+' 单。')
     if(q.action==='startGroup'&&roles.length<4)fail('项目成员不完整，请刷新并重新确认。')
     const requested=roles.map(k=>q.members[k])
@@ -120,11 +128,12 @@ export class Projects {
     try{
       const {items}=await this.options(requested.filter(r=>r.side==='codex').map(r=>r.id))
       for(const role of roles){
-        const {id,side,route}=q.members[role]
+        const {id,side,route,development_scope}=q.members[role]
         const item=items.find(r=>same(r,side,id))
         if(!item)fail(roleName(role)+'已不可用，请重新选择。')
         if(side==='dsh')await this.b.work.guard(id,route)
-        p.members[role]={side,id,title:item.title,route:side==='dsh'?model(route):null}
+        p.members[role]={side,id,title:item.title,route:side==='dsh'?model(route):null,
+          ...(development_scope!==undefined&&{development_scope})}
       }
       if(this.disposed||this.current!==previous)fail('服务或项目已变化，请刷新。')
       for(const {side,id} of Object.values(p.members)){
@@ -193,7 +202,7 @@ export class Projects {
   async issue(p,kind,role,index=0){
     p.abort.signal.throwIfAborted()
     if(p.steps.has(role)||p.steps.size>=p.parallel)fail('项目成员或并行额度已占用，未重复派单。')
-    const {side,id,route}=p.members[role]
+    const {side,id,route,development_scope}=p.members[role]
     const item=p.items[index-1]
     const stage=kind==='implement'&&item?.attempt>1?'返工':stageName[kind]
     const title=(index?'第 '+index+' 项 · ':'')+stage+' · '+roleName(role)
@@ -204,7 +213,8 @@ export class Projects {
       read:'仅处理 project_prompt 指定阶段，按其格式通过 grok_work 回报。项目目标如下。\n'+p.goal,
       stop:'如缺少 project_prompt 或授权撤销，立即停止。\n【范围和停止条件】\n'+p.scope+'\n【验收标准】\n'+p.criteria
     }):prompt
-    const step={id:p.id,task_id:randomUUID(),role,kind,prompt,index,stage,waiting:false}
+    const step={id:p.id,task_id:randomUUID(),role,kind,prompt,index,stage,waiting:false,
+      ...(development_scope!==undefined&&{development_scope,scope:p.scope})}
     p.steps.set(role,step)
     this.sync(p)
     this.update(p)
@@ -297,6 +307,8 @@ export class Projects {
     const reply=await this.issue(p,'plan','lead')
     p.abort.signal.throwIfAborted()
     const plan=parsePlan(reply,p.limit,memberKeys(p.members),p.parallel)
+    // Reject the whole plan before the first dispatch, including later batches.
+    if(plan.some(item=>!canDevelop(p.members[item.owner])))fail('计划将仅文字复核的 Codex 成员指定为执行方，已停止派单。')
     const batches=new Map()
     p.items=plan.map((x,i)=>{
       const batch=p.parallel===1?i+1:x.batch

@@ -313,11 +313,12 @@ export class TaskDesk {
       this.changed();return
     }
     if(t.side==='codex'&&this.b.wake.signal(t.id,'task',t.task_id,t.project?.id)){
-      t.review=true
-      t.report='已通知原会话，等待领取只读分析。'
+      t.codexWait=true
+      t.report=t.project?.development_scope&&t.project.kind==='implement'?
+        '已通知原会话，等待领取授权范围内的开发任务。':'已通知原会话，等待领取只读分析。'
       this.changed();return
     }
-    if(t.project&&t.side==='codex')fail('项目协调窗口未值守，不改用直接写入。')
+    if(t.project&&t.side==='codex')fail('Codex 项目窗口未值守，不改用直接写入。')
     const prompt=t.project?t.task:(t.delegate?'获授权的派单窗口提交了任务，可查看本单回报。':'用户通过工作台提交任务。')+
       '任务编号 '+t.task_id+'。请在原权限及任务范围内完成并验证，报告结果。不得转派或扩权。额外授权须用户确认。\n'+t.task
     if(t.side==='dsh'){
@@ -348,12 +349,26 @@ export class TaskDesk {
   }
   async worker(q,side,id){
     const t=this.rows.get(q.task_id)
-    if(!t||t.id!==id||t.side!==side||!(side==='grok'&&t.external||side==='codex'&&t.review))fail('本窗口无此任务。')
+    if(!t||t.id!==id||t.side!==side||!(side==='grok'&&t.external||side==='codex'&&t.codexWait))fail('本窗口无此任务。')
+    // Determine which tool may claim and report from the stored project step,
+    // never from task text, the inbound action, or a self-declared grant.
+    const developer=t.codexWait&&t.project?.development_scope
+    if(developer){
+      if(q.developer!==true||q.project_id!==t.project.id||!['implement','review'].includes(t.project.kind))
+        fail('本单限原项目成员使用 bridge_project_work 和原项目编号处理。')
+    }else if(Object.hasOwn(q,'developer')||side==='codex'&&Object.hasOwn(q,'project_id'))fail('本单未授权使用 Codex 项目开发工具。')
     if(q.action==='claim'){
       if(t.state!=='queued')fail('请核对已领取任务，不要重复执行。')
       this.claim(t)
-      if(t.review){
+      if(t.codexWait){
         t.ticket=randomUUID()
+        if(developer){
+          const execute=t.project.kind==='implement'
+          return {next:execute?'execute':'review',task_id:t.task_id,ticket:t.ticket,task:t.task,source:t.source,
+            project_id:t.project.id,development_scope:t.project.development_scope,scope:t.project.scope,
+            note:execute?'仅在核准的项目与成员范围内开发和测试。操作前通过 bridge_project_work 核对 status，撤销立即停止。禁止转派。':
+              '本次仅分析所提供的文字，不访问文件、不运行命令、不转派。仅通过 bridge_project_work 核对状态并回报。'}
+        }
         return {next:'review',task_id:t.task_id,ticket:t.ticket,task:t.task,source:t.source,...(t.project?{project_id:t.project.id}:{}),
           note:'仅分析本单提供的文字。禁止执行命令、调用其他工具、修改文件、分享原会话内容或转派。仅通过 bridge_review 回报。'}
       }
@@ -378,7 +393,7 @@ export class TaskDesk {
     // already claimed external ticket, never publish a result after revocation.
     const withdrawn=()=>!!t.project&&t.revoked&&t.state==='stopping'&&!t.reconcile&&
       q.action==='cancelled'&&!this.aborter.signal.aborted
-    if(!t.review&&(open()||withdrawn())){
+    if(!t.codexWait&&(open()||withdrawn())){
       try{
         if(withdrawn())await this.inbox.finish(t,false,'协作项目已停止，原会话已确认取消。',withdrawn)
         else await this.inbox.finish(t,q.action==='complete',msg,open)

@@ -17,13 +17,15 @@ namespace AgentDesk
             string folder = Environment.GetEnvironmentVariable("AGENTDESK_DATA");
             return String.IsNullOrEmpty(folder)?Harness.Data:Path.Combine(folder,"AgentDesk");
         }
-        internal static string Endpoint(bool requireProjects=false)
+        internal static string Endpoint(bool requireProjects=false,bool requireCodexMembers=false)
         {
             string path = Path.Combine(ServiceFolder(), "host.json");
             if (!File.Exists(path)) throw new BridgeException(Offline);
             var host=Json.Decode<Obj>(File.ReadAllText(path,Json.Utf8));
             if(requireProjects&&!Object.Equals(host.Get("supportsProjects"),true))
                 throw new BridgeException("当前 DSH 服务未启用项目协作。请先加载新版服务。");
+            if(requireCodexMembers&&!Object.Equals(host.Get("supportsCodexMembers"),true))
+                throw new BridgeException("当前服务不支持 Codex 开发成员。请先加载新版服务，不要改用普通值守。");
             string name = host.Str("name");
             if (name==null || !Regex.IsMatch(name,@"\AAgentDesk-[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}\z"))
                 throw new BridgeException(Offline);

@@ -1,5 +1,5 @@
 import {join,resolve} from 'node:path'
-import {mkdirSync,cpSync,writeFileSync,readFileSync} from 'node:fs'
+import {existsSync,mkdirSync,cpSync,writeFileSync,readFileSync} from 'node:fs'
 import {spawn,spawnSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {createInterface} from 'node:readline'
@@ -14,13 +14,15 @@ const filename=join(dir,'plugins','agentdesk','mcp.json')
 const pack=JSON.parse(readFileSync(filename,'utf8').replace(/^\uFEFF/,''))
 const setup=pack.mcpServers.dsh
 const testMs=Number(process.argv[2]||66000)
+const longWait=process.argv.includes('--long-wait')
+assert(Number.isSafeInteger(testMs)&&testMs>0)
 setup.env={AGENTDESK_DATA:home}
 writeFileSync(filename,JSON.stringify(pack))
 const env={...process.env,CODEX_HOME:join(home,'codex'),AGENTDESK_DATA:home}
 for(const k of Object.keys(env))if(/API_KEY|^DEEPSEEK_|^OPENAI_|^CODEX_(?!HOME)/i.test(k))delete env[k]
 mkdirSync(env.CODEX_HOME,{recursive:true})
 const opts={env,cwd:home,windowsHide:true}
-const bin=JSON.parse(readFileSync('dsh-plugin/local.json','utf8').replace(/^\uFEFF/,'')).codex
+const bin=process.env.AGENTDESK_CODEX_EXE || (existsSync('dsh-plugin/local.json')?JSON.parse(readFileSync('dsh-plugin/local.json','utf8').replace(/^\uFEFF/,'')).codex:null) || 'codex.exe'
 const install=args=>{
  const r=spawnSync(bin,['plugin',...args,'--json'],{...opts,encoding:'utf8',timeout:30000})
  assert.equal(r.status,0,r.stderr.slice(0,250))
@@ -36,8 +38,7 @@ const server=createServer(s=>{
     const q=JSON.parse(chunk)
     assert.equal(q.op,'standby');assert.equal(threadId,q.target)
     got=true
-    // Only the isolated test server delays this response. The bridge itself
-    // never emits a heartbeat or a recurring wake-up.
+    // Only this fixture delays the response. Progress notifications do not wake the model.
     alarm=setTimeout(()=>s.end(JSON.stringify({ok:true,kind:'closed',next:'stop'})+'\n'),testMs)
   })
   s.on('error',()=>{})
@@ -72,6 +73,15 @@ const model=http(async(req,res)=>{
 })
 await new Promise(r=>model.listen(0,'127.0.0.1',r))
 const config=join(env.CODEX_HOME,'config.toml')
+if(longWait){
+  const check=spawnSync('pwsh.exe',['-NoProfile','-NonInteractive','-File',resolve('tools/codex-wait.ps1'),'-Mode','Enable'],
+    {...opts,encoding:'utf8',timeout:15000})
+  assert.equal(check.status,0,check.stderr.slice(0,250))
+  assert.ok(readFileSync(config,'utf8').includes('tool_timeout_sec = 43200'))
+  // Codex filters inherited variables. Never connect to an installed pipe.
+  writeFileSync(config,readFileSync(config,'utf8').replace('tool_timeout_sec = 43200',
+    'tool_timeout_sec = 43200\nenv = { AGENTDESK_DATA = '+JSON.stringify(home)+' }'))
+}
 writeFileSync(config,['model="gpt-5.4"','model_provider="bridge_fixture"',readFileSync(config,'utf8'),
   '[model_providers.bridge_fixture]','name="Fixture"','wire_api="responses"','requires_openai_auth=false',
   'base_url="http://127.0.0.1:'+model.address().port+'/v1"'].join('\n'))
@@ -106,7 +116,9 @@ try{
  child.stdin.write('{"method":"initialized"}\n')
  const {thread}=await rpc('thread/start',{cwd:home,ephemeral:true,approvalPolicy:'on-request',sandbox:'read-only'})
  const status=await rpc('mcpServerStatus/list',{serverName:'dsh'})
- const match=status.data.find(s=>s.pluginId?.startsWith('agentdesk@')&&s.tools?.bridge_standby)
+ const candidates=status.data.filter(s=>s.name==='dsh'&&s.tools?.bridge_standby)
+ assert.equal(candidates.length,1)
+ const match=candidates.find(s=>longWait?!s.pluginId:s.pluginId?.startsWith('agentdesk@'))
  if(!match)console.log(status.data.map(v=>[v.name,v.toolsError]))
  assert.ok(match,'test plugin not found')
  const start=Date.now()
@@ -114,7 +126,7 @@ try{
  assert.equal(thread.modelProvider,'bridge_fixture')
  await rpc('turn/start',{threadId,input:[{type:'text',text:'Wait for test signal',text_elements:[]}]})
  const done=await turn.promise
- console.log({testMs,elapsed:Date.now()-start,isolated:got,requests,received,done})
- if(!got||!received||done!=='completed')process.exitCode=1
+ console.log({testMs,longWait,elapsed:Date.now()-start,isolated:got,requests,received,done})
+ if(!got||!received||done!=='completed'||requests!==2)process.exitCode=1
 }finally{clearTimeout(deadline);clearTimeout(alarm);child.stdin.end();server.close();model.close();model.closeAllConnections()}
 process.exit(process.exitCode||0)

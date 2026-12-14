@@ -90,6 +90,8 @@ export class Hub {
       q.signal.throwIfAborted()
       const taskScope=side==='grok'&&q.scope!=='discussion'
       const projectId=q.project_id??undefined
+      if(Object.hasOwn(q,'development_scope')&&(side!=='codex'||!projectId))
+        fail('单独开发授权仅适用于已选定的 Codex 项目成员。')
       if(projectId!==undefined&&(q.scope!=='task'||!q.expected||q.reconnect!=null||q.continuation||typeof projectId!=='string'||!projectId))
         fail('项目值守需要本项目、指定原会话和仅任务范围，不能跨服务续接。')
       const recover=taskScope&&q.scope==='task'&&typeof q.reconnect==='string'&&/^[0-9a-f-]{36}$/.test(q.reconnect)
@@ -102,7 +104,7 @@ export class Hub {
       if(side==='codex'&&!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(id))fail('缺少当前 Codex 对话编号。')
       if(q.expected&&q.expected!==id)fail('值守指令与本窗口不符。请在指定的原会话中使用。')
       if(projectId!==undefined){
-        if(!b.projects.canWait(projectId,side,id))return {next:'stop',kind:'closed'}
+        if(!b.projects.canWait(projectId,side,id,q))return {next:'stop',kind:'closed'}
       }else if(b.projects.reserved(side,id))fail('请使用本项目的专用值守指令。')
       if(b.tasks.busy(side,id)&&!(taskScope&&b.tasks.forTarget(side,id).some(t=>t.state==='queued'||t.reconcile&&t.state==='stopping')))fail('请先核对本窗口尚未结束的任务。')
       if(m.holds(side,id)){
@@ -126,9 +128,13 @@ export class Hub {
       const id=side==='grok'?b.grok.paired(q.code).id:q.target
       if(q.action==='reply')q={...q,message:message(q.message)}
       const c=m.current,a=c?.attendance[side]
-      const hold=q.signal&&q.action==='wait'&&a&&q.meeting_id===c.id&&id===c.targets[side]
-      if(hold&&a.waiter)fail('该原会话已在等待本轮，请勿重复接入。')
-      if(hold)a.waiter=q.signal
+      const hold=q.signal instanceof AbortSignal&&q.action==='wait'&&a&&q.meeting_id===c.id&&id===c.targets[side]
+      if(hold&&a.waiter&&!a.waiter.aborted)fail('该原会话已在等待本轮，请勿重复接入。')
+      if(hold){
+        q.signal.throwIfAborted()
+        a.waiter=q.signal
+        if(a.live&&!a.done&&!a.turn?.received&&m.active)m.changed()
+      }
       try{
         for(;;){
           q.signal?.throwIfAborted()
@@ -139,8 +145,9 @@ export class Hub {
       }finally{
         if(hold&&a.waiter===q.signal){
           delete a.waiter
-          if(q.signal.aborted&&a.seen&&!a.done&&m.current===c&&m.active)
-            m.stop(c.id,origin+' 原会话已中断等待，已停止后续发言。')
+          // Cancel this call only. Preserve any issued ticket and allow an
+          // explicit same-seat wait to resume the meeting between turns.
+          if(a.live&&!a.done&&!a.turn?.received&&m.current===c&&m.active)m.changed()
         }
       }
     }

@@ -1,5 +1,5 @@
 ﻿[CmdletBinding()]
-param([switch]$NoShortcut, [switch]$CodexOnly, [switch]$NoGrok)
+param([switch]$NoShortcut, [switch]$CodexOnly, [switch]$NoGrok, [switch]$LongWait)
 $ErrorActionPreference = 'Stop'
 $catalog = 'agentdesk-local'
 $plugin = "agentdesk@$catalog"
@@ -45,6 +45,8 @@ if (!($listing.installed | Where-Object { $_.pluginId -eq $plugin -and $_.enable
 if (!(Test-BridgeFiles $install.installedPath)) { throw 'Codex cached files do not match this release.' }
 Write-Host "Plugin enabled and checked: $plugin"
 Write-Host "Plugin: $($install.installedPath)"
+if ($LongWait) { & (Join-Path $PSScriptRoot 'tools\codex-wait.ps1') -Mode Enable }
+else { & (Join-Path $PSScriptRoot 'tools\codex-wait.ps1') -Mode Refresh }
 if (!$NoShortcut) { & (Join-Path $PSScriptRoot 'install-desktop.ps1') }
 if (!$CodexOnly) {
     & (Join-Path $PSScriptRoot 'install-dsh.ps1')
