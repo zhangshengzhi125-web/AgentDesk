@@ -1,12 +1,12 @@
 # AgentDesk 多方协作台
 
-在 Windows 上组织 DeepSeek Harness（DSH）、Codex 和 Grok Build 的原会话协作。可以先讨论方案，再把结论转成项目草稿。确认成员和权限后，协调窗口拆分任务，成员分批开发、交叉复核，最后由你验收。
+在 Windows 上组织多个智能体协作。可沿用 DeepSeek Harness（DSH）、Codex 和 Grok Build 的原会话，也可以用独立服务接入本机智能体。确认成员和权限后，协调方拆分任务，成员分批开发、交叉复核，最后由你验收。
 
-**[下载已发布的 5.0.0 Windows 版](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v5.0.0/AgentDesk-5.0.0-Windows-x64.zip)**　·　[SHA256SUMS.txt](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v5.0.0/SHA256SUMS.txt)　·　[版本说明](https://github.com/zhangshengzhi125-web/AgentDesk/releases/tag/v5.0.0)　·　[使用指南](docs/guide.md)
+**[下载 5.1.0 Windows 预览版](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v5.1.0/AgentDesk-5.1.0-Windows-x64.zip)**　·　[SHA256SUMS.txt](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v5.1.0/SHA256SUMS.txt)　·　[版本说明](https://github.com/zhangshengzhi125-web/AgentDesk/releases/tag/v5.1.0)　·　[使用指南](docs/guide.md)　·　[5.0.0 稳定版](https://github.com/zhangshengzhi125-web/AgentDesk/releases/tag/v5.0.0)
 
-## 5.1.0 本地预览
+## 试用 5.1.0 独立项目
 
-本分支增加了独立项目、项目档案和 Git 代码审查。上面的 5.0.0 下载链接指向上一版。使用 5.1.0 预览包时先完整解压，使用本分支源码时先运行 `build.ps1`。在根目录双击 **打开独立项目.cmd**，或在 PowerShell 执行以下命令。
+完整解压 Windows 预览包后，双击根目录里的 **打开独立项目.cmd**，或在 PowerShell 执行以下命令。使用源码时请先[构建程序](#从源码构建)。
 
 ```powershell
 .\desktop\AgentDesk.exe --projects
@@ -56,7 +56,7 @@
 
 以下安装步骤用于原会话协作。需要 Windows 10 或 11 x64、.NET Framework 4.8、已在本机成功启动过的 DSH 桌面端，以及 PowerShell 能找到的 `codex.exe`。DSH 插件要求 `>=0.3.0-rc.1 <0.4.0`。使用 Grok 时另需 Grok Build。
 
-1. 下载上面的 Windows ZIP 和校验文件。用 `Get-FileHash .\AgentDesk-5.0.0-Windows-x64.zip -Algorithm SHA256` 核对摘要。
+1. 下载上面的 Windows ZIP 和校验文件。用 `Get-FileHash .\AgentDesk-5.1.0-Windows-x64.zip -Algorithm SHA256` 核对摘要。
 2. 首次安装时解压到计划长期保留的位置。**升级时保留原安装目录**，先等待任务和讨论结束，保存草稿、纪要和项目记录。备份后，将新版文件更新到含有原 `install.ps1` 的同一目录。Codex 仍会引用该目录，避免多套一层文件夹。
 3. 在含有 `install.ps1` 的目录打开 PowerShell。使用[小格任务接口](#可选的小格任务接口)的用户请先检查收件脚本版本，按需更新，并确认当前窗口已设置 `AGENTDESK_XIAOGE_SCRIPT`。核对脚本后运行以下命令。
 

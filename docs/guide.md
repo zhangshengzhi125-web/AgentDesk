@@ -338,7 +338,7 @@ Grok 自动接单需要独立安装的小格任务接口。参阅[安装说明](
 
 ## 安装和维护
 
-公开稳定版可从[5.0.0 发布页](https://github.com/zhangshengzhi125-web/AgentDesk/releases/tag/v5.0.0)下载 Windows x64 安装包和 `SHA256SUMS.txt`，按[安装说明](../README.md#安装-windows-版)核对文件。Windows 版包含编译好的程序，GitHub 自动生成的源码包需自行构建。5.1.0 请用对应预览包或从本分支构建。原会话协作安装需要 Windows、.NET Framework 4.8、已初始化桌面配置的 DSH 和可从 PowerShell 运行的 `codex.exe`。
+从 [5.1.0 预览版发布页](https://github.com/zhangshengzhi125-web/AgentDesk/releases/tag/v5.1.0)下载 Windows x64 压缩包和 `SHA256SUMS.txt`，按[安装说明](../README.md#安装-windows-版)核对文件。Windows 版包含编译好的程序，GitHub 自动生成的源码包需自行构建。仅试用[独立项目](#独立项目快速开始)时无需安装原会话插件。原会话协作安装需要 Windows、.NET Framework 4.8、已初始化桌面配置的 DSH 和可从 PowerShell 运行的 `codex.exe`。
 
 升级时先保存记录并备份原目录。请把新版文件更新到 **原安装目录**，使新旧 `install.ps1` 路径一致，再运行安装命令。Codex 将这个目录登记为本地插件来源。改在另一目录运行时，安装脚本会提示已登记的原路径。安装后请保留该目录。
 
