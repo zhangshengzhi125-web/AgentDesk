@@ -37,7 +37,7 @@ try {
   assert.ok(match,'DSH MCP registration missing');
   console.log('DSH server:',match.name,match.pluginId,Object.keys(match.tools),match.toolsError);
   assert.equal(match.toolsError,null);
-  assert.deepEqual(Object.keys(match.tools).sort(),['bridge_attend','bridge_dispatch','bridge_floor','bridge_meeting','bridge_review','bridge_standby','dsh_chat','dsh_history','dsh_inbox','dsh_receive','dsh_sessions','dsh_status','dsh_window_read','dsh_window_select','dsh_window_send','dsh_windows','grok_contact']);
+  assert.deepEqual(Object.keys(match.tools).sort(),['bridge_attend','bridge_control','bridge_dispatch','bridge_floor','bridge_meeting','bridge_project_work','bridge_review','bridge_standby','dsh_chat','dsh_history','dsh_inbox','dsh_receive','dsh_sessions','dsh_status','dsh_window_read','dsh_window_select','dsh_window_send','dsh_windows','grok_contact']);
   assert.ok(skills.length > 0,'DSH skill missing');
   const live = process.argv.includes('--live');
   if (process.argv.includes('--status') || live) {

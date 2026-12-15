@@ -68,6 +68,14 @@ try{
   console.log('PASS: Codex developer tool isolation and rejection of legacy services')
 
   advertise(true)
+  const control='bridge_control'
+  assert(cx.api.some(t=>t.name===control))
+  assert(!gx.api.some(t=>t.name===control))
+  await gx.rejected(control,{action:'status'})
+  await cx.rejected(control,{action:'status'},{})
+  for(const action of ['grant','revoke','accept','stop','panel'])await cx.rejected(control,{action})
+  for(const key of ['op','client','target','source','confirmed','scope','route','owner','members'])
+    await cx.rejected(control,{action:'status',[key]:'untrusted'})
   for(const value of [null,false,3,'','  ','a'.repeat(601),'a\0b','a\tb','a\u0080b','a\u202eb','a\u2068b']){
     await cx.rejected(standby,{...wait,development_scope:value})
   }
@@ -95,6 +103,9 @@ try{
     assert.equal(row.client,'Codex')
     return row
   }
+  const command={action:'project_start',request_id:randomUUID(),grant_id:randomUUID(),seats:['w1','w2','w3'],goal:'fixture',criteria:'done'}
+  assert.deepEqual(await invoke(control,command,{project:{state:'running'}}),{op:'control',target:threadId,client:'Codex',...command})
+  console.log('PASS: backend management bound to Codex source, no delegated desktop-only operations or Grok access')
   const event={next:'claim',kind:'task',project_id,task_id}
   const wake=await invoke(standby,wait,event)
   assert.deepEqual(wake,{client:'Codex',op:'standby',hold:true,target:threadId,...wait})

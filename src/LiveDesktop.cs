@@ -52,6 +52,8 @@ namespace AgentDesk
         Desktop independent;
         MeetingWindow meeting;
         ProjectWindow projects;
+        ControlWindow backend;
+        bool supportsControl;
         bool supportsProjects;
         bool supportsTasks,supportsStandby;
         readonly Dictionary<string,Window> taskWindows=new Dictionary<string,Window>();
@@ -117,6 +119,13 @@ namespace AgentDesk
                     active.Closed+=(a,b)=>taskWindows.Remove(key);
                     active.Show();
                 }else {active.WindowState=WindowState.Normal;active.Activate();}
+            };
+            Btn("Backend").Click+=(s,e)=>{
+                if(backend==null){
+                    backend=new ControlWindow();backend.Window.Owner=Window;
+                    backend.Window.Closed+=(a,b)=>backend=null;
+                    backend.Window.Show();
+                }else {backend.Window.WindowState=WindowState.Normal;backend.Window.Activate();}
             };
             Btn("Projects").Click+=(s,e)=>{
                 if(projects==null){
@@ -215,6 +224,7 @@ namespace AgentDesk
               await Task.Run(()=>Live.FollowService(new {op="subscribe",owner,desk=true},v=>Window.Dispatcher.BeginInvoke(new Action(()=>{
                   if(closed)return;
                   if(AtGrok||!connected)listInvalidated=true;
+                  Btn("Backend").Content=Yes(v,"control")?"后台已授权":"后台授权";
                   Refresh(false);
               })),()=>Window.Dispatcher.BeginInvoke(new Action(()=>{
                   if(closed)return;
@@ -350,7 +360,9 @@ namespace AgentDesk
             Btn("NewWork").IsEnabled=connected&&currentRelease;
             Btn("Meeting").IsEnabled=connected&&currentRelease;
             Btn("Projects").IsEnabled=connected&&supportsProjects;
-            Btn("Projects").ToolTip=supportsProjects?"设置协调窗口、拆单及交叉复核":"请点击 DSH 顶栏刷新按钮，加载 4.9.0 项目服务。";
+            Btn("Backend").IsEnabled=connected&&supportsControl;
+            if(!connected)Btn("Backend").Content="后台授权";
+            Btn("Projects").ToolTip=supportsProjects?"设置协调窗口、拆单及交叉复核":"请点击 DSH 顶栏刷新按钮，加载 5.0.0 项目服务。";
             Btn("Tasks").IsEnabled=connected&&currentRelease&&!choosing&&(!AtGrok||valid);
             if(OfflineGrok)valid=false;
             Btn("Configure").IsEnabled=valid&&currentRelease&&!busy&&!sending&&!choosing;
@@ -384,6 +396,7 @@ namespace AgentDesk
             if(!connected&&Label("Alert").Text.StartsWith("服务已断开"))Notice(null);
             connected=true;currentRelease=Object.Equals(value.Get("release"),4);supportsTasks=Yes(value,"supportsTasks");supportsStandby=Yes(value,"supportsStandby");
             supportsProjects=Yes(value,"supportsProjects");
+            supportsControl=Yes(value,"supportsControl");
             if(!pinned)Window.Title="AgentDesk · 多方协作台  "+GrokSidebar.Build+"     服务 "+(value.Str("loadedVersion")??"版本未确认");
             shared=pinned?id:value.Str("selected")??"";
             var signature=Json.Encode(value.Get("items"));

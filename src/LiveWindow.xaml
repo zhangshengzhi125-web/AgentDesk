@@ -26,10 +26,11 @@
      <RowDefinition Height="72"/><RowDefinition Height="40"/><RowDefinition Height="62"/>
      <RowDefinition Height="34"/><RowDefinition/><RowDefinition Height="170"/>
     </Grid.RowDefinitions>
-    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="5,0">
+    <DockPanel VerticalAlignment="Center" Margin="5,0">
+     <Button DockPanel.Dock="Right" Name="Backend" Content="后台授权" ToolTip="授权 Codex 和 DeepSeek 在原范围内操作，查看后台动态" Padding="8,6" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="#324DB9" Background="#E2E9FF"/>
      <Image Name="Mark" Width="36" Height="36" RenderOptions.BitmapScalingMode="HighQuality"/>
      <TextBlock Text="AgentDesk" Margin="10,0,0,0" FontWeight="Bold" FontSize="18" VerticalAlignment="Center"/>
-    </StackPanel>
+    </DockPanel>
     <UniformGrid Rows="1" Columns="3" Grid.Row="1">
       <Button Name="DshSide" Content="DSH" Padding="5,6" Margin="0,0,3,0" FontWeight="SemiBold"/>
       <Button Name="CodexSide" Content="Codex" Padding="5,6" Margin="3,0" FontWeight="SemiBold"/>

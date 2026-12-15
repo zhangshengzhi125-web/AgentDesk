@@ -222,6 +222,83 @@ public static class ProjectChecks {
       w.Close();
       Console.WriteLine("PASS: policy defaults, legacy downgrade, blocked project recovery, single-task advance, coordinator decision and stale state");
     }
+    static void BackstageProject(){
+      var panel=new ProjectWindow();var window=panel.Window;
+      Func<string,ComboBox> pick=k=>(ComboBox)window.FindName(k);
+      Func<string,TextBox> text=k=>(TextBox)window.FindName(k);
+      Func<string,CheckBox> check=k=>(CheckBox)window.FindName(k);
+      Func<string,Button> button=k=>(Button)window.FindName(k);
+      var route=new {provider="fixture",model="demo"};
+      var lead=new {side="dsh",id="session-lead",title="协调",route};
+      var a=new {side="dsh",id="session-one",title="第一组",route};
+      var b=new {side="dsh",id="session-two",title="第二组",route};
+      var c=new {side="codex",id="11111111-1111-4111-8111-111111118888",title="测试组"};
+      var catalog=Row(new {supportsRecovery=true,supportsCodexMembers=true,maxMembers=7,maxParallel=4,items=new object[]{lead,a,b,c}});
+      panel.Render(Row(new{state="idle"}));panel.Catalog(catalog);
+      button("AddMember").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+      pick("Lead").SelectedIndex=0;pick("A").SelectedIndex=2;pick("B").SelectedIndex=1;pick("C").SelectedIndex=3;
+      text("Goal").Text="未提交的分页验证";text("Scope").Text="限定样例目录";text("Criteria").Text="全部用例通过";
+      pick("Retries").SelectedItem=2;pick("Limit").SelectedItem=6;pick("Parallel").SelectedItem=2;
+      check("DevelopC").IsChecked=true;text("DevelopmentC").Text="仅测试模块";
+      check("Independent").IsChecked=true;check("Consent").IsChecked=true;
+      var remote=Row(new {state="running",id="remote-project",managedBy="Codex · 654321",revision=5,goal="远端项目",scope="远端范围",
+        criteria="核对结果",limit=3,retries=1,members=new{lead,a,b},stage="开发",items=new object[0]});
+      panel.Render(remote);
+      Check(button("Stop").IsEnabled&&panel.Record().Contains("后台发起")&&panel.Record().Contains("654321")&&
+        !panel.Record().Contains("未提交的分页验证")&&!panel.Record().Contains("仅测试模块"),"external project follows live record without leaking local draft");
+      var newer=Row(remote);newer["revision"]=6;newer["state"]="paused";panel.Render(newer);
+      panel.Render(remote);
+      Check(button("Pause").Content.ToString()=="继续"&&!check("Consent").IsChecked.Value,"stale project snapshot ignored");
+      var done=Row(newer);done["state"]="stopped";done["revision"]=7;
+      panel.Render(done);
+      Check(button("New").Content.ToString()=="恢复草稿","previously interrupted editor offered after stop");
+      panel.NewDraft();panel.Catalog(catalog);
+      Check(text("Goal").Text=="未提交的分页验证"&&text("Scope").Text=="限定样例目录"&&text("Criteria").Text=="全部用例通过"&&
+        pick("A").SelectedIndex==2&&pick("B").SelectedIndex==1&&pick("C").SelectedIndex==3&&pick("C").Visibility==Visibility.Visible&&
+        (int)pick("Limit").SelectedItem==6&&(int)pick("Retries").SelectedItem==2&&(int)pick("Parallel").SelectedItem==2&&
+        check("Independent").IsChecked.Value&&!check("DevelopC").IsChecked.Value&&text("DevelopmentC").Text==""&&
+        !check("Consent").IsChecked.Value&&!button("Start").IsEnabled,"project draft restored without permissions");
+      window.Close();
+      Console.WriteLine("PASS: external project changes preserve local settings, ignore stale updates and clear grants");
+    }
+    static void BackstageMeeting(){
+      var panel=new MeetingWindow();var window=panel.Window;
+      Func<string,ComboBox> pick=k=>(ComboBox)window.FindName(k);
+      Func<string,TextBox> text=k=>(TextBox)window.FindName(k);
+      Func<string,CheckBox> check=k=>(CheckBox)window.FindName(k);
+      Func<string,Button> button=k=>(Button)window.FindName(k);
+      var route=new {provider="fixture",model="demo"};
+      panel.Catalog("dsh",Row(new {items=new[]{new{id="one",title="窗口一",route},new{id="two",title="窗口二",route}},selected="one"}));
+      panel.Catalog("grok",Row(new {items=new object[0]}));
+      panel.Catalog("codex",Row(new {items=new[]{new{id="codex-01",title="分析"}}}));
+      panel.Apply(Row(new {state="idle",supportsLongMeetings=true,supportsAttendance=true}));
+      text("Topic").Text="未提交的议题";pick("Rounds").Text="96";
+      check("grokJoin").IsChecked=false;check("grokJoin").RaiseEvent(new RoutedEventArgs(CheckBox.ClickEvent));
+      button("AddDsh").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+      pick("dsh2Target").SelectedValue="two";pick("codexTarget").SelectedValue="codex-01";pick("Chair").SelectedIndex=2;
+      foreach(string role in new[]{"dsh","dsh2","codex"})check(role+"Grant").IsChecked=true;
+      var remote=Row(new {state="running",id="other-meeting",owned=false,managedBy="DSH · 123456",topic="远端议题",chair="human",
+        supportsLongMeetings=true,supportsAttendance=true,round=1,rounds=4,count=1,targets=new {dsh="two",codex="codex-01"},
+        log=new[]{new{side="dsh",round=1,text="记录第一条"}}});
+      panel.Apply(remote);panel.Apply(remote);
+      Check(panel.Minutes().Contains("后台发起")&&!panel.Minutes().Contains("未提交的议题")&&panel.Minutes().Contains("123456")&&
+        button("Stop").IsEnabled&&!button("Finish").IsEnabled&&((StackPanel)window.FindName("Entries")).Children.Count==1,
+        "remote discussion follows progress, avoids duplicate log entries, reserves finish for owner");
+      remote["state"]="completed";panel.Apply(remote);text("Summary").Text="个人草稿";
+      var next=Row(remote);next["id"]="second";next["state"]="running";panel.Apply(next);
+      Check(button("PreviousNotes").Visibility==Visibility.Visible&&text("Summary").Text==""&&!panel.Minutes().Contains("个人草稿"),
+        "prior note stays local on the next meeting");
+      panel.Apply(Row(new{state="idle",supportsLongMeetings=true,supportsAttendance=true}));
+      Check(button("Go").Content.ToString()=="恢复草稿"&&panel.Minutes().Contains("记录第一条"),"service reset keeps transcript and local draft");
+      panel.Draft();
+      Check(text("Topic").Text=="未提交的议题"&&pick("Rounds").Text=="96"&&(string)pick("dshTarget").SelectedValue=="one"&&
+        (string)pick("dsh2Target").SelectedValue=="two"&&(string)pick("codexTarget").SelectedValue=="codex-01"&&
+        pick("Chair").SelectedIndex==2&&!check("grokJoin").IsChecked.Value&&
+        !check("dshGrant").IsChecked.Value&&!check("dsh2Grant").IsChecked.Value&&!check("codexGrant").IsChecked.Value&&!button("Go").IsEnabled,
+        "meeting draft restores seats, topic, chair and rounds without consent");
+      window.Close();
+      Console.WriteLine("PASS: backend discussion remains stoppable, preserves previous notes and restores unsubmitted local draft");
+    }
     public static void Run(){
       // Do not show or raise Loaded. These fixtures never open a live service.
       var p=new ProjectWindow("修复分页与任务统计，提交两份测试报告。");
@@ -413,5 +490,7 @@ public static class ProjectChecks {
       Console.WriteLine("PASS: project roles, consent invalidation, project-scoped standby, event selection, manual acceptance and service reset");
       CodexMembers();
       Recovery();
+      BackstageProject();
+      BackstageMeeting();
     }
 }

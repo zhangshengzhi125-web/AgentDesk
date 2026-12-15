@@ -2,9 +2,13 @@
 
 在 Windows 上组织 DeepSeek Harness（DSH）、Codex 和 Grok Build 的原会话协作。可以先讨论方案，再把结论转成项目草稿。确认成员和权限后，协调窗口拆分任务，成员分批开发、交叉复核，最后由你验收。
 
-**[下载 4.9.0 Windows 版](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v4.9.0/AgentDesk-4.9.0-Windows-x64.zip)**　·　[SHA256SUMS.txt](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v4.9.0/SHA256SUMS.txt)　·　[版本说明](https://github.com/zhangshengzhi125-web/AgentDesk/releases/tag/v4.9.0)　·　[使用指南](docs/guide.md)
+**[下载 5.0.0 Windows 版](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v5.0.0/AgentDesk-5.0.0-Windows-x64.zip)**　·　[SHA256SUMS.txt](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v5.0.0/SHA256SUMS.txt)　·　[版本说明](https://github.com/zhangshengzhi125-web/AgentDesk/releases/tag/v5.0.0)　·　[使用指南](docs/guide.md)
 
-**4.9.0 支持协调方自动处理复核问题。** 新项目默认启用。协调方可按原任务决定返工、挂起，或在次数用尽时为该项追加 1 至 3 次返工。可多次追加，模型调用会消耗额度。希望自己决定次数时，请在启动前关闭 **协调方自动介入**。
+**5.0.0 支持从 Codex 和 DeepSeek 原会话直接操作后台。** 在工作台左上角打开 **后台授权**，选定用途、窗口和范围，核对后启用。助手就能用 `bridge_control` 启动项目、暂停或恢复、处理受阻任务、组织讨论和派单。工作台自动同步进度，操作来源和结果可在 **后台授权与动态** 查看。[查看设置步骤和对话示例](docs/guide.md#从原会话操作后台)
+
+**后台默认关闭。** 启用后，所有本机 Codex 和 DeepSeek 会话均可在批准范围内反复操作，查看参与窗口、授权内容和任务回报。只有你能授权、撤权和验收。关闭面板后授权仍有效，撤销授权、刷新或退出 DSH 后失效。升级前请先保存记录，安装后刷新 DSH、重开工作台并重启 Codex。
+
+**协调方可自动处理复核问题。** 从项目面板新建时默认启用，后台项目需在授权时单独勾选。协调方可按原任务决定返工、挂起，或在次数用尽时为该项追加 1 至 3 次返工。可多次追加，模型调用会消耗额度。希望自己决定次数时，请关闭自动介入。
 
 需要在一项挂起时继续其他工作，可勾选 **挂起受阻项，继续无依赖任务**。在同一次 DSH 服务运行期间，可从 **处理受阻任务** 恢复，保留已通过项。[查看依赖设置、处理步骤和停止条件](docs/guide.md#处理受阻任务)
 
@@ -30,13 +34,13 @@
 
 **项目协作**可以直接使用三个不同的 DSH 会话，也可搭配 Codex 和已登记的 Grok。至少需要一名可执行开发任务的成员。Grok 参与项目需要[可选的小格任务接口](#可选的小格任务接口)。同批任务必须互不依赖，写入路径不能重叠。各窗口沿用原权限，AgentDesk 检查计划声明，填写范围不会创建操作系统沙箱。
 
-**讨论中断后可以原场续接。** Codex 或 Grok 等待发言时断线，工作台保留已完成的发言，暂停安排下一位。确认原会话已停止等待后，核对编号，将[续接指令](docs/guide.md#等待中断后续接讨论)发回原会话一次。请保持发起面板和 DSH 服务运行。
+**讨论中断后可以原场续接。** Codex 或 Grok 等待发言时断线，工作台保留已完成的发言，暂停安排下一位。确认原会话已停止等待后，核对编号，将[续接指令](docs/guide.md#等待中断后续接讨论)发回原会话一次。请保持 DSH 运行。从桌面发起时还需保持发起面板打开。
 
 ## 安装 Windows 版
 
 需要 Windows 10 或 11 x64、.NET Framework 4.8、已在本机成功启动过的 DSH 桌面端，以及 PowerShell 能找到的 `codex.exe`。DSH 插件要求 `>=0.3.0-rc.1 <0.4.0`。使用 Grok 时另需 Grok Build。
 
-1. 下载上面的 Windows ZIP 和校验文件。用 `Get-FileHash .\AgentDesk-4.9.0-Windows-x64.zip -Algorithm SHA256` 核对摘要。
+1. 下载上面的 Windows ZIP 和校验文件。用 `Get-FileHash .\AgentDesk-5.0.0-Windows-x64.zip -Algorithm SHA256` 核对摘要。
 2. 首次安装时解压到计划长期保留的位置。**升级时保留原安装目录**，先等待任务和讨论结束，保存草稿、纪要和项目记录。备份后，将新版文件更新到含有原 `install.ps1` 的同一目录。Codex 仍会引用该目录，避免多套一层文件夹。
 3. 在含有 `install.ps1` 的目录打开 PowerShell。使用[小格任务接口](#可选的小格任务接口)的用户请先检查收件脚本版本，按需更新，并确认当前窗口已设置 `AGENTDESK_XIAOGE_SCRIPT`。核对脚本后运行以下命令。
 
@@ -44,8 +48,9 @@
 .\install.ps1
 ```
 
-4. 点击 DSH 顶栏的刷新按钮重新加载插件，若仍显示旧版，再正常退出并重新打开 DSH。从桌面快捷方式打开 **AgentDesk 多方协作台**，核对工作台和服务均显示 4.9.0。
-5. **重启 Codex**，让原会话加载项目成员工具 `bridge_project_work`。使用 Grok 时也请让 Grok Build 重载 MCP 工具。DSH 刷新后临时登记可能失效。若项目面板提示 **Grok 尚未登记**，请到工作台的 Grok 页接入原对话，再回项目面板刷新。
+4. 点击 DSH 顶栏的刷新按钮重新加载插件，若仍显示旧版，再正常退出并重新打开 DSH。从桌面快捷方式打开 **AgentDesk 多方协作台**，核对工作台和服务均显示 5.0.0。
+5. **重启 Codex**，让原会话加载 `bridge_control` 和项目成员工具 `bridge_project_work`。可在 Codex 或 DeepSeek 中说「请只用 bridge_control 查看授权状态」。首次显示未授权属正常情况。
+6. 使用 Grok 时请让 Grok Build 重载 MCP 工具。DSH 刷新后临时登记可能失效。若项目面板提示 **Grok 尚未登记**，请到工作台的 Grok 页接入原对话，再回项目面板刷新。
 
 **需要长时间值守时**，第 3 步可改用 `.\install.ps1 -LongWait`，将 Codex 的 `dsh` 服务单次工具调用上限设为 12 小时。该选项会单独注册服务，禁用插件时须[另行撤销此设置](docs/guide.md#配置-codex-长时间值守)。Grok 仍受自身客户端的时限约束。
 
@@ -88,6 +93,7 @@ GitHub 自动生成的源码压缩包不含编译程序。请从仓库根目录�
 
 ```powershell
 node tests/queue-recovery.mjs
+node tests/control.mjs
 node tests/project-format.mjs
 node tests/project.mjs
 node tests/codex-member.mjs
@@ -102,7 +108,7 @@ node tests/assurance.mjs
 
 ## 数据与授权
 
-- 讨论只允许交换本场文字。启动项目、直接派单、窗口间读写均需分别授权。使用已连接的模型可能消耗额度。
+- 讨论只允许交换本场文字。后台授权可分别选择项目、讨论和派单，窗口间读写另行授权。使用已连接的模型可能消耗额度。
 - 关闭项目面板后项目仍会继续。要结束后续投递，请点 **停止并撤权**。退出或重载 DSH 会中断项目，重连后不会自动重派。
 - AgentDesk 使用本机 Windows 命名管道通信，模型请求由各宿主处理。跨服务共享内容前请核对目标与授权范围。
 - 事件记录保存在 `%LOCALAPPDATA%\AgentDesk`。直接派发并允许排队时，待投递正文会加密保存。另行勾选保存回报后，本机会保留文本回报。

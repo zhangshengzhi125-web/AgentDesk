@@ -120,7 +120,8 @@ namespace AgentDesk {
     Obj snapshot;
     string ignore,seed;
     bool writing,reading,dirty,needOptions,loading,connected,detached,observing,dialog,seeded;
-    int epoch;
+    int epoch,heldDraftSize;
+    long? grokRevision;
 
     T Named<T>(string name,T part) where T:FrameworkElement{
       part.Name=name;
@@ -275,9 +276,20 @@ namespace AgentDesk {
       if(L("Warning").Text.StartsWith("已移除成员 "))Warn(null);
       Grant.IsChecked=false;Update();
     }
-    void NewDraft(){
+    internal void NewDraft(){
       loading=true;
       ignore=snapshot.Str("id");snapshot=null;detached=false;Grant.IsChecked=false;
+      // Tracking renders into separate controls. Keep the unsent editor here
+      // in this window, never in the shared project record or another client.
+      if(heldDraftSize>0){
+        size=heldDraftSize;heldDraftSize=0;
+        foreach(var role in Slots)ResetDevelopment(role);
+        C("History").ItemsSource=null;T("Details").Clear();
+        haveOptions=false;needOptions=true;
+        FitParallel();
+        Warn("已恢复本窗口的草稿。请核对成员与范围，重新确认开发权限和项目授权。");
+        loading=false;Update();return;
+      }
       size=Minimum;
       Part<ScrollViewer>("MemberList").ScrollToTop();
       foreach(var role in Slots){C(role).SelectedIndex=-1;ResetDevelopment(role);}
@@ -337,7 +349,16 @@ namespace AgentDesk {
       observing=true;
       try{
         await Task.Run(()=>Live.FollowService(new {op="subscribe",owner=Guid.NewGuid().ToString("D")},v=>
-          Window.Dispatcher.BeginInvoke(new Action(async()=>{if(!Closed)await Refresh(!connected);})),
+          Window.Dispatcher.BeginInvoke(new Action(async()=>{
+            if(Closed)return;
+            long revision;
+            bool catalog=!connected;
+            if(Int64.TryParse(Convert.ToString(v.Get("grokRevision")),out revision)){
+              catalog|=grokRevision.HasValue&&grokRevision.Value!=revision;
+              grokRevision=revision;
+            }
+            await Refresh(catalog);
+          })),
           ()=>Window.Dispatcher.BeginInvoke(new Action(Disconnect)),closing.Token));
       }catch(Exception){if(!Closed)Disconnect();}
       finally{observing=false;}
@@ -345,7 +366,7 @@ namespace AgentDesk {
     void Disconnect(){
       if(Closed)return;
       ResetRecovery();
-      epoch++;connected=false;haveOptions=false;Grant.IsChecked=false;
+      epoch++;connected=false;haveOptions=false;Grant.IsChecked=false;grokRevision=null;
       if(Draft)foreach(var k in Roles)ResetDevelopment(k);
       Warn("服务已断开。等待重新连接，未重新派单。");Update();
     }
@@ -386,6 +407,7 @@ namespace AgentDesk {
       AutomationProperties.SetName(C("Retries"),L("RetryLabel").Text+"次数");
       UpdateRecovery();
       Show("Copy",!Draft);Show("New",!Draft&&Finished);
+      B("New").Content=heldDraftSize>0?"恢复草稿":"新项目";
       Show("Pause",!Finished&&(run||paused));Show("Stop",!Draft&&!Finished);
       Show("Accept",!Finished&&review);
       Part<ScrollViewer>("Setup").IsEnabled=editing;
@@ -461,7 +483,7 @@ namespace AgentDesk {
       L("State").Text=writing?"正在提交操作…":!connected?"正在连接 DSH 项目服务…":
         Draft?reason??(Grant.IsChecked==true?"请核对这 "+size+" 个窗口和授权范围，再启动项目。":"勾选后可启动本项目。"):
         detached?"原服务已重置，当前只显示最后一次收到的记录。":
-        Finished?"可复制记录留存。":review?"请核对成果与复核意见，确认满足验收标准后再验收。":
+        Finished?(heldDraftSize>0?"可复制项目记录，或恢复本窗口的未提交草稿。":"可复制记录留存。"):review?"请核对成果与复核意见，确认满足验收标准后再验收。":
         Processing?"只使用原成员，不重做已通过项。请核实权限和证据。":
         Phase=="blocked"?"请核对原会话和已执行的操作，不要重复派单。":
         paused?"已暂停后续投递。正在执行的操作可能仍会完成。":"暂停仅影响后续派单。停止后已送达的操作可能仍会完成。";
@@ -738,9 +760,6 @@ namespace AgentDesk {
       if(Draft&&seeded){
         if(Terminal(state)&&ignore==null){
           ignore=id;Warn("已带入本次讨论结论。启动前如需保存上次项目，请先从工作台复制记录。");
-        }else if(id!=null&&state!="idle"&&!Terminal(state)){
-          seed=T("Goal").Text;
-          Warn("已有项目未结束。结束后点“新项目”，可在此窗口带入讨论结论。");
         }
         seeded=false;
       }
@@ -749,6 +768,15 @@ namespace AgentDesk {
         Update();return;
       }
       bool same=id==snapshot.Str("id");
+      if(same&&Convert.ToInt64(data.Get("revision"))<Convert.ToInt64(snapshot.Get("revision")))return;
+      if(Draft&&!writing&&(
+        Roles.Any(k=>Choice(k)!=null)||size>Minimum||Parallel>1||Convert.ToInt32(C("Limit").SelectedItem)!=4||
+        Convert.ToInt32(C("Retries").SelectedItem)!=1||Independent||LeadAuto!=supportsRecovery||
+        new[]{"Goal","Scope","Criteria","Sheet","ReportPath"}.Any(k=>T(k).Text.Length>0))){
+        heldDraftSize=size;
+        foreach(var role in Slots)ResetDevelopment(role);
+        Warn("已同步其他窗口发起的项目。本窗口的草稿保留到项目结束，可点“恢复草稿”继续编辑。");
+      }
       int selected=same?C("History").SelectedIndex:0;
       if(!same||state=="review"&&Phase!="review")selected=0;
       snapshot=data;detached=false;
@@ -785,7 +813,8 @@ namespace AgentDesk {
     string Budget(){
       bool recovery=snapshot.ContainsKey("leadAuto")||snapshot.ContainsKey("recovery");
       return "拆单上限 "+snapshot.Get("limit")+" 单   ·   "+(recovery?"每单初始返工 ":"每单最多返工 ")+snapshot.Get("retries")+" 次   ·   "+ExecutionMode+
-        (LeadAuto?"   ·   协调方自动介入":"")+(Independent?"   ·   挂起后继续无依赖任务":"");
+        (LeadAuto?"   ·   协调方自动介入":"")+(Independent?"   ·   挂起后继续无依赖任务":"")+
+        (String.IsNullOrWhiteSpace(snapshot.Str("managedBy"))?"":"   ·   后台发起  "+snapshot.Str("managedBy"));
     }
     string Overview(){
       var buf=new StringBuilder();

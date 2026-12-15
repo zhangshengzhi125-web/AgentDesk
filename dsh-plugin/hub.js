@@ -175,6 +175,8 @@ export class Hub {
     if(q.op==='mail'&&origin==='Grok'){
       if(q.action==='open'){
         const pair=b.grok.pair(q.title)
+        b.grokRevision++
+        m.changed()
         b.views.emit()
         return pair
       }
@@ -191,7 +193,7 @@ export class Hub {
         this.version++
       }
       const reply=b.grok.mail(q.action,q.code,q.ticket,q.action==='reply'?message(q.message):'')
-      if(q.action==='disconnect')b.views.emit()
+      if(q.action==='disconnect'){b.grokRevision++;m.changed();b.views.emit()}
       return reply
     }
     if(q.op==='new'&&q.side==='grok'&&(admin||origin==='DSH')){

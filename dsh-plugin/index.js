@@ -48,7 +48,8 @@ function listen(bridge) {
         socket.setTimeout(0)
         const m=bridge.meeting
         subscriptions.set(socket,request.owner)
-        const change=()=>notify({kind:'change',revision:m.changes.revision,instance})
+        const change=()=>notify({kind:'change',revision:m.changes.revision,instance,grokRevision:bridge.grokRevision,
+          control:!!bridge.control.policy,controlRevision:bridge.control.revision})
         m.changes.events.on('changed',change)
         if(request.desk)bridge.views.events.on('changed',change)
         socket.once('close',()=>{
@@ -98,6 +99,13 @@ export function apply(ctx) {
   ctx.on('session/event',(session,event)=>bridge.event(session,event))
   ctx.on('agent/assistant-stream',payload=>bridge.stream(payload))
   ctx.effect(()=>listen(bridge))
+  const schema=JSON.parse(readFileSync(new URL('./control-schema.json',import.meta.url),'utf8'))
+  ctx.effect(()=>ctx.tools.register({
+    name:'bridge_control',host:'independent',description:schema.description,
+    parameters:{type:'object',additionalProperties:false,required:['action'],properties:schema.properties},
+    output:{schema:{type:'object',properties:{ok:{type:'boolean'}},required:['ok'],additionalProperties:true},render:(_,v)=>[{type:'text',text:JSON.stringify(v)}]},
+    execute:(args,exec)=>bridge.dispatch({...args,op:'control'},'DSH 助手',exec.agent?.id)
+  }))
   ctx.effect(()=>ctx.connection.fetch.register({
     path:'/api/local-agentdesk/act',methods:['POST'],requestBody:'buffered',
     async fetch(request) {

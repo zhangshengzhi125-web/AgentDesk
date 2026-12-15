@@ -39,6 +39,7 @@ export class TaskDesk {
   changed(){if(!this.aborter.signal.aborted)this.b.meeting.changed()}
   authorized(t){
     return !t.revoked&&!this.aborter.signal.aborted&&this.ledger.allowed(t.grant)&&
+      (!t.policyId||t.policyId===this.b.control?.policy?.id)&&
       (!t.delegate||this.grants.get(key(t.side,t.id))===t.delegate)
   }
   uncertain(t,report){
@@ -85,6 +86,8 @@ export class TaskDesk {
       t.task=data.task;t.archive=data.archive;t.report='已恢复，等待按登记顺序投递。'
     }
     this.b.grok.local.set(row.id,row)
+    this.b.grokRevision++
+    this.changed()
     this.b.views.emit()
     return row
   }
@@ -212,7 +215,7 @@ export class TaskDesk {
     if(q.action!=='status'||!t||t.delegate!==g)fail('只能查询本次授权下自己派发的任务。')
     return {task_id:t.task_id,state:t.state,report:t.report}
   }
-  async desktop(q,delegate,project){
+  async desktop(q,delegate,project,access){
     const {side,id,task_id}=q
     if(!['grok','codex','dsh'].includes(side)||!validId(id)||id==='@new')fail('请固定一个已有窗口。')
     if(q.action==='status')return this.status(side,id)
@@ -263,6 +266,7 @@ export class TaskDesk {
       this.inbox.parse(body)
     }
     if(this.aborter.signal.aborted)fail('当前连接已关闭。')
+    access?.check()
     // Only the in-process scheduler supplies project. Never trust a wire field.
     if(this.b.projects?.reserved(side,id,project?.id))fail('项目期间不能另向此窗口派单。')
     if(project){
@@ -287,6 +291,9 @@ export class TaskDesk {
     }
     const t={task_id,side,id,task:body,grant,delegate,project,archive:!delegate&&q.archive===true,source:project?'协作项目 · '+project.id.slice(-6):delegate?.sourceTitle||'工作台本人',
       state:buffered?'waiting':'queued',updated:Date.now(),report:buffered?'排队中，等待原窗口接单。':'已入账，准备投递。'}
+    if(access){
+      t.policyId=access.policyId;t.source='后台 · '+access.actor;t.controlTitle=access.title
+    }
     if(!this.ledger.add(task_id,dest,payload,grant,buffered?()=>this.outbox.enqueue(this.b.grok.local.get(id),t):null))return this.status(side,id)
     this.rows.set(task_id,t);this.changed()
     if(this.rows.size>250)for(const [k,v] of this.rows)if(!active(v)){this.rows.delete(k);break}
@@ -330,7 +337,7 @@ export class TaskDesk {
       this.changed();return
     }
     if(t.project&&t.side==='codex')fail('Codex 项目窗口未值守，不改用直接写入。')
-    const prompt=t.project?t.task:(t.delegate?'获授权的派单窗口提交了任务，可查看本单回报。':'用户通过工作台提交任务。')+
+    const prompt=t.project?t.task:(t.delegate||t.policyId?'获授权的派单窗口提交了任务，可查看本单回报。':'用户通过工作台提交任务。')+
       '任务编号 '+t.task_id+'。请在原权限及任务范围内完成并验证，报告结果。不得转派或扩权。额外授权须用户确认。\n'+t.task
     if(t.side==='dsh'){
       let sent

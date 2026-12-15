@@ -121,6 +121,42 @@ export async function standby({machine,program,home,env,call,name,run,pair,targe
       const second=seats.find(m=>m.side==='dsh'&&m.id!==targets.dsh)
       assert.ok(second)
       assert.equal(options.maxParallel,4)
+      // Use the actual Codex app-server thread identity. Only the isolated
+      // desktop endpoint can grant the two synthetic DSH seats.
+      const panel=(action,extra={})=>call('control',{side:undefined,action,...extra})
+      const manage=(action,extra={})=>cx('bridge_control',{action,...extra})
+      assert.ok(status.data.some(v=>v.tools?.bridge_control))
+      assert.equal((await manage('status')).policy,null)
+      const base=await panel('panel')
+      const granted=await panel('grant',{confirmed:true,instance:base.instance,revision:base.revision,scope:'只用合成数据',
+        project:false,meeting:true,task:true,leadAuto:false,independent:false,limit:1,retries:0,parallel:1,rounds:2,
+        sheet:'',report:'',participants:[member('dsh'),second].map(({id,side,route})=>({id,side,route}))})
+      assert.ok(granted.ok,granted.error)
+      const info=await manage('status')
+      const grant_id=info.policy.id
+      assert.equal(grant_id,granted.policy.id)
+      const dispatch={grant_id,request_id:info.next_request_id,seat:'w1',task:'仅回复样例'}
+      const res=await manage('assign',dispatch)
+      assert.equal(res.tasks[0].id,dispatch.request_id)
+      await assert.rejects(manage('assign',dispatch))
+      const awaitPanel=async test=>{
+        for(;;){
+          const snap=await panel('panel')
+          assert(snap.ok,snap.error)
+          if(test(snap))return snap
+          assert.ok(!(await events.next()).done,'control subscription closed')
+        }
+      }
+      const receipt=await awaitPanel(s=>s.tasks[0]?.state==='reported')
+      assert.ok(receipt.activity.some(x=>x.actor.includes(targets.codex.slice(-6))))
+      assert.equal((await manage('task_status',{grant_id,id:dispatch.request_id})).report,'窗口同步成功')
+      const meet=await manage('meeting_start',{grant_id,request_id:randomUUID(),seats:['w2','w1'],topic:'隔离后台操作',rounds:1})
+      assert.equal(meet.meeting.id,(await state()).id)
+      const summary=await awaitPanel(s=>s.meeting.state==='completed')
+      assert.equal(summary.meeting.count,2)
+      assert.ok((await panel('revoke',{instance:base.instance,id:grant_id,confirmed:true})).ok)
+      assert.equal((await manage('status')).policy,null)
+      console.log('PASS: real Codex app-server controls fixture task and meeting, live desktop status and revocation')
       const start=await project('startParallel',{parallel:2,members:{lead:member('codex'),a:member('dsh'),b:second,c:member('grok')},
         goal:'隔离协作联调',criteria:'原窗口返回同步结果',scope:'仅使用测试数据',limit:2,retries:0,
         confirmed:true,sheet:join(home,'standby.md'),report:home})

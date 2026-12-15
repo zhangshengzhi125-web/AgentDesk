@@ -21,6 +21,7 @@ mkdirSync(env.CODEX_HOME,{recursive:true})
 mkdirSync(env.GROK_HOME,{recursive:true})
 const calledModels=[]
 let script
+let controlTurn
 const checkedStages=[]
 const model=createServer(async (req,res)=>{
   let input='';for await(const chunk of req)input+=chunk
@@ -38,6 +39,20 @@ const model=createServer(async (req,res)=>{
     res.end();return
   }
   let answer='窗口同步成功'
+  if(controlTurn&&req.url.endsWith('/chat/completions')){
+    const result=controlTurn(JSON.parse(input))
+    if(result?.action){
+      const call={index:0,id:'call_'+randomUUID().replaceAll('-',''),type:'function',
+        function:{name:'bridge_control',arguments:JSON.stringify(result)}}
+      for(const [delta,finish_reason] of [[{role:'assistant',tool_calls:[call]},null],[{},'tool_calls']]){
+        res.write('data: '+JSON.stringify({id:'fixture',object:'chat.completion.chunk',model:'bridge-demo',
+          created:1000,choices:[{index:0,delta,finish_reason}]})+'\n\n')
+      }
+      res.end('data: [DONE]\n\n')
+      return
+    }
+    if(result)answer=result
+  }
   if(script&&req.url.endsWith('/chat/completions')){
     const [stage,reply]=script.shift()??['unexpected','【阻塞】未预期的请求']
     const messages=JSON.parse(input).messages
@@ -103,6 +118,97 @@ const call=(op,rest={})=>new Promise((res,rej)=>{
   s.on('error',rej)
   s.on('end',()=>{try{res(JSON.parse(data))}catch(e){rej(e)}})
 })
+// Exercise the actual DSH tool runner. Only the model is simulated, so the
+// caller's session ID must come from the host and not from tool arguments.
+async function checkControl(caller,target){
+  const control=(action,options={})=>call('control',{side:undefined,action,...options})
+  const initial=await control('panel')
+  assert.ok(initial.ok,initial.error)
+  const {instance,revision}=initial
+  const {route}=await call('read',{id:target.id})
+  const scope='Fixture only '+randomUUID()
+  const approved=await control('grant',{instance,revision,confirmed:true,scope,
+    project:false,meeting:false,task:true,rounds:1,limit:1,retries:0,parallel:1,leadAuto:false,independent:false,
+    sheet:'',report:'',participants:[{side:'dsh',id:target.id,route}]})
+  assert.ok(approved.ok,approved.error)
+  const topic='Test bridge_control '+randomUUID()
+  const task='Report sample '+randomUUID()
+  const request_id=randomUUID(),grant_id=approved.policy.id
+  const calls=[]
+  let error,delivered=0
+  controlTurn=({messages,tools})=>{
+    // The host can append a separate user-role reminder after our prompt.
+    const user=messages.filter(m=>m.role==='user').map(m=>JSON.stringify(m.content))
+      .findLast(s=>s.includes(topic)||s.includes(task))
+    if(user?.includes(task)){
+      delivered++
+      if(!user.includes(scope))error='Approved scope missing from task'
+      return 'Synthetic task complete'
+    }
+    if(!user?.includes(topic))return
+    if(!tools?.some(t=>t.function?.name==='bridge_control')){
+      error='DSH did not advertise bridge_control'
+      return 'No tool'
+    }
+    const receipt=JSON.stringify(messages.findLast(m=>m.role==='tool')?.content||'')
+    if(calls.length===0){
+      calls.push('status')
+      return {action:'status'}
+    }
+    if(calls.length===1){
+      if(!receipt.includes(grant_id)||!receipt.includes('w1')){
+        error='Unexpected status receipt '+receipt.slice(0,220)
+        return 'Status failed'
+      }
+      calls.push('assign')
+      return {action:'assign',seat:'w1',task,request_id,grant_id}
+    }
+    if(!receipt.includes(request_id))error='Unexpected assignment receipt '+receipt.slice(0,220)
+    calls.push('ack')
+    return 'Synthetic control complete'
+  }
+  const watch=net.createConnection('\\\\.\\pipe\\'+name,()=>watch.write(JSON.stringify({
+    op:'subscribe',owner:randomUUID(),client:'desktop',desk:true})+'\n'))
+  const lines=createInterface({input:watch}),stream=lines[Symbol.asyncIterator]()
+  const timer=setTimeout(()=>{lines.close();watch.destroy()},20000)
+  try{
+    const first=JSON.parse((await stream.next()).value)
+    assert.equal(first.control,true)
+    assert.equal(first.controlRevision,approved.revision)
+    const sent=await call('send',{id:caller.id,pin:{side:'dsh',id:caller.id,route:caller.route},text:topic})
+    assert.ok(sent.ok,sent.error)
+    for(;;){
+      const event=await stream.next()
+      if(error)assert.fail(error)
+      assert.ok(!event.done,'No completion event: '+calls.join(','))
+      const data=JSON.parse(event.value)
+      if(data.revision<=first.revision&&!calls.includes('ack'))continue
+      const snapshot=await control('panel')
+      assert.ok(snapshot.ok,snapshot.error)
+      const row=snapshot.tasks.find(t=>t.id===request_id)
+      if(!row||row.state!=='reported'||!calls.includes('ack'))continue
+      const callerView=await call('read',{id:caller.id})
+      if(callerView.busy||!callerView.messages.some(m=>m.text==='Synthetic control complete'))continue
+      assert.equal(data.instance,instance)
+      assert.ok(data.revision>first.revision)
+      assert.ok(snapshot.activity.some(e=>e.request_id===request_id&&e.actor.endsWith(caller.id.slice(-6))))
+      assert.equal(row.summary,'Synthetic task complete')
+      const dest=await call('tasks',{action:'status',id:target.id})
+      assert.equal(dest.items.filter(item=>item.task_id===request_id&&item.state==='reported').length,1)
+      break
+    }
+    assert.equal(delivered,1)
+    assert.deepEqual(calls,['status','assign','ack'])
+    console.log('PASS: DSH native bridge_control status and assign, original caller, one task and desktop events')
+  }finally{
+    controlTurn=null
+    clearTimeout(timer)
+    watch.destroy()
+    const revoked=await control('revoke',{instance,id:grant_id,confirmed:true})
+    assert.ok(revoked.ok,revoked.error)
+    assert.equal(revoked.policy,null)
+  }
+}
 let mcp
 async function checkMcp() {
   const program=process.env.BRIDGE_TEST_PROGRAM||join(root,'plugins/agentdesk/AgentDesk.exe')
@@ -236,7 +342,7 @@ async function checkMcp() {
       const finished=await notified(()=>call('meeting',{action:'status'}),v=>v.state!=='running')
       assert.equal(finished.count,4)
       assert.equal(new Set(finished.log.map(r=>r.messageId)).size,4)
-      assert.equal(finished.loadedVersion,'4.9.0')
+      assert.equal(finished.loadedVersion,'5.0.0')
       console.log('PASS: local monitor, two notifications, four unique statements, real DSH host, simulated Grok responder')
       const info=await call('read',{id:window_id})
       const task_id=randomUUID()
@@ -294,6 +400,7 @@ try {
   assert.ok(after.messages.some(m=>m.text.includes('中文联调')))
   assert.equal((await call('read',{id:a.id})).messages.length,0)
   console.log('PASS: real DSH list, switch, send, read and target isolation')
+  if(process.argv.includes('--control'))await checkControl(a,b)
   if (!process.argv.includes('--ui-only')) await checkMcp()
   if(process.argv.includes('--wpf')){
     const ui=spawn(join(root,'.build','Checks.exe'),['--meeting'],{cwd:root,windowsHide:true,env:{...process.env,AGENTDESK_DATA:home}})

@@ -17,6 +17,9 @@ namespace AgentDesk {
     internal readonly Window Window;
     readonly System.Threading.CancellationTokenSource updates=new System.Threading.CancellationTokenSource();
     bool observing,dirty,subscribed;
+    bool refreshGrok,refreshAll,editedTargets;
+    long? grokRevision;
+    int connection;
     readonly string owner=Guid.NewGuid().ToString("D");
     static readonly string[] Sides={"dsh","grok","codex"};
     static readonly string[] DesktopSides={"grok","codex"};
@@ -60,6 +63,18 @@ namespace AgentDesk {
     Dictionary<string,string> Targets(){return All.ToDictionary(s=>s,s=>Target(s));}
     bool running,loading,working,polling,closed,connected,initial=true,editing=true;
     string runId="",skip="",proposal="",lockedSide="",pending="";
+    // Keep this window's editor separate from a meeting started elsewhere.
+    // A restored plan never includes participation grants or active tickets.
+    sealed class LocalPlan {
+      internal string Topic,Rounds,Chair;
+      internal int Extra;
+      internal bool Continuous;
+      internal Dictionary<string,string> Targets;
+      internal Dictionary<string,bool> Joined,Auto;
+    }
+    LocalPlan savedPlan;
+    readonly List<string> earlierNotes=new List<string>();
+    string managedBy;
 
     void Show(string key,bool value){P<FrameworkElement>(key).Visibility=value?Visibility.Visible:Visibility.Collapsed;}
     void Warn(string msg){L("Warning").Text=msg??"";}
@@ -119,6 +134,10 @@ namespace AgentDesk {
         }catch(Exception){Warn("复制失败，请稍后再试。");}
         await Task.Delay(1300);B("Copy").Content="复制纪要";
       };
+      B("PreviousNotes").Click+=(s,e)=>{
+        try{Clipboard.SetText(String.Join("\n\n",earlierNotes));Warn("已复制本窗口之前填写的个人总结。");}
+        catch(Exception){Warn("复制失败，请稍后重试。");}
+      };
       Window.Loaded+=async(s,e)=>{await Load();};
       Window.Closed+=(s,e)=>{
         closed=true;updates.Cancel();
@@ -132,6 +151,7 @@ namespace AgentDesk {
     void OnRoundsChanged(object sender,EventArgs args){ResetGrants();Update();}
     void Wire(string s){
       C(s+"Target").SelectionChanged+=async(a,b)=>{
+        if(editing&&!building&&!loading&&connected&&!initial&&proposal=="")editedTargets=true;
         if(!running)ResetGrants();
         Update();
         if(!s.StartsWith("dsh")||!editing)return;
@@ -267,7 +287,7 @@ namespace AgentDesk {
         C(s+"Target").IsEnabled=change&&lockedSide!=s;
         C(s+"Target").ToolTip=valid?row.Title:null;
         bool known=valid&&(!s.StartsWith("dsh")||row.Route!=null);
-        Grant(s).IsEnabled=Joined(s)&&(running?!working:change&&known);
+        Grant(s).IsEnabled=Joined(s)&&(running?ready:change&&known);
         if(s.StartsWith("dsh")){
           L(s+"Model").Text=valid?row.Route==null?"等待确认会话模型…":LiveDesktop.RouteName(row.Route):"按会话选择项目与模型";
           L(s+"Model").ToolTip=L(s+"Model").Text;
@@ -299,9 +319,10 @@ namespace AgentDesk {
         Continuous?"持续到你收尾或停止。每轮都会消耗模型额度，请保持工作台和参与窗口连接。":
         "可直接输入 1 至 9999 轮，末轮开始前可追加。模型请求可能消耗额度。";
       B("Go").IsEnabled=ready&&!running&&(editing?ok:transcript.Count==total);
-      B("Go").Content=editing?"开始讨论":"新讨论";
+      B("Go").Content=editing?"开始讨论":savedPlan==null?"新讨论":"恢复草稿";
       Show("Go",!running);Show("Stop",running);
-      B("Stop").IsEnabled=!working;
+      B("Stop").IsEnabled=connected&&!working;
+      Show("PreviousNotes",earlierNotes.Count>0);
       Show("Dismiss",proposal!="");
       B("Dismiss").IsEnabled=ready;
       B("Copy").IsEnabled=!editing&&transcript.Count>0&&transcript.Count==total;
@@ -337,12 +358,13 @@ namespace AgentDesk {
     async Task Load(){
       if(loading||running||working)return;
       loading=true;Warn(null);ResetGrants();Update();
+      int stamp=connection;
       try {
         await Task.WhenAll(Sides.Select(async s=>{
-          try {var r=await Call(new {op="list",side=s,refresh=true});Catalog(s,r);}
-          catch(Exception e){C(s+"Target").ItemsSource=null;Warn(Name(s)+" · "+Harness.SafeError(e));}
+          try {var r=await Call(new {op="list",side=s,refresh=true});if(!closed&&stamp==connection)Catalog(s,r);}
+          catch(Exception e){if(!closed&&stamp==connection){C(s+"Target").ItemsSource=null;Warn(Name(s)+" · "+Harness.SafeError(e));}}
         }));
-        initial=false;proposal="";
+        initial=false;
       }finally{loading=false;}
       await Poll();Update();
     }
@@ -350,13 +372,25 @@ namespace AgentDesk {
       if(observing||closed)return;
       observing=true;
       try{
-        await Task.Run(()=>Live.Watch(new {op="subscribe",owner},"desktop",v=>Window.Dispatcher.BeginInvoke(new Action(async()=>{
+        await Task.Run(()=>Live.FollowService(new {op="subscribe",owner},v=>Window.Dispatcher.BeginInvoke(new Action(async()=>{
           if(closed)return;
+          long revision;
+          if(Int64.TryParse(Convert.ToString(v.Get("grokRevision")),out revision)){
+            refreshGrok|=grokRevision.HasValue&&grokRevision.Value!=revision;
+            grokRevision=revision;
+          }
           subscribed=true;dirty=true;await Poll();
-        })),updates.Token));
+        })),()=>Window.Dispatcher.BeginInvoke(new Action(Offline)),updates.Token));
       }catch(Exception){}
       observing=false;subscribed=false;
       if(!closed){connected=false;Warn("事件连接已断开，请刷新核对本场状态。");Update();}
+    }
+    void Offline(){
+      if(closed)return;
+      connection++;pending=Guid.NewGuid().ToString();connected=false;subscribed=false;owned=false;
+      grokRevision=null;refreshAll=true;standby=null;
+      foreach(var seat in All)Grant(seat).IsChecked=false;
+      Warn("事件连接已断开，等待重新连接。已保留本窗口内容，不会重新发起讨论。");Update();
     }
     async Task Poll(){
       if(polling||working||closed||initial||loading)return;
@@ -369,6 +403,18 @@ namespace AgentDesk {
         connected=true;Apply(data);
         if(Object.Equals(data.Get("eventDriven"),true))Observe();
         else Warn("DSH 尚未加载 4.2 事件服务。请保存纪要后正常重启 DSH。");
+        if(editing&&(refreshAll||refreshGrok)){
+          string[] reload=refreshAll?Sides:new[]{"grok"};
+          refreshAll=refreshGrok=false;
+          loading=true;ResetGrants();Update();
+          try{
+            foreach(var s in reload){
+              var catalog=await Call(new {op="list",side=s,refresh=true});
+              if(stamp!=pending||closed)return;
+              Catalog(s,catalog);
+            }
+          }finally{loading=false;if(!closed)Update();}
+        }
       }catch(Exception e){
         if(stamp!=pending)return;
         connected=false;Warn(Harness.SafeError(e));Update();
@@ -377,13 +423,42 @@ namespace AgentDesk {
     void RefreshSoon(){
       Window.Dispatcher.BeginInvoke(new Action(async()=>await Poll()));
     }
-    void Draft(){
+    void SavePlan(){
+      if(savedPlan!=null||!editing||working||proposal!=""||(
+        Topic.Text.Length==0&&Chair=="human"&&C("Rounds").Text=="3"&&!Continuous&&extra==0&&
+        !editedTargets&&DesktopSides.All(s=>Joined(s)&&P<CheckBox>(s+"Auto").IsChecked==true)))return;
+      savedPlan=new LocalPlan{Topic=Topic.Text,Chair=Chair,Extra=extra,Rounds=C("Rounds").Text,Continuous=Continuous,
+        Targets=Targets(),Joined=DesktopSides.ToDictionary(k=>k,Joined),
+        Auto=DesktopSides.ToDictionary(k=>k,k=>P<CheckBox>(k+"Auto").IsChecked==true)};
+    }
+    void RememberNotes(){
+      string notes=P<TextBox>("Summary").Text;
+      if(!editing&&!String.IsNullOrWhiteSpace(notes))earlierNotes.Add("议题  "+Topic.Text+"\n我的总结\n"+notes);
+    }
+    internal void Draft(bool restore=true){
+      RememberNotes();managedBy=null;owned=false;
       editing=true;running=false;skip=runId;proposal="";lockedSide="";ClearTranscript();
       attendance=new Obj();
       L("EmptyTitle").Text="先约定轮数，再开始讨论";L("EmptyHint").Text="各窗口的发言会按轮次出现在这里";
       P<StackPanel>("Entries").Children.Clear();P<ProgressBar>("Progress").Value=0;Show("Empty",true);
       Show("Personal",false);P<TextBox>("Summary").Clear();
-      L("Mode").Text="多方讨论";L("Heading").Text="讨论记录";Topic.Clear();SetPlan(3,false);
+      L("Mode").Text="多方讨论";L("Mode").ToolTip=null;L("Heading").Text="讨论记录";Topic.Clear();SetPlan(3,false);
+      editedTargets=false;
+      if(restore&&savedPlan!=null){
+        var plan=savedPlan;savedPlan=null;
+        foreach(string key in DesktopSides){
+          P<CheckBox>(key+"Join").IsChecked=plan.Joined[key];
+          P<CheckBox>(key+"Auto").IsChecked=plan.Auto[key];
+        }
+        Extra(plan.Extra);
+        foreach(string key in All)C(key+"Target").SelectedValue=plan.Targets[key];
+        C("Chair").SelectedIndex=Array.IndexOf(Chairs,plan.Chair);
+        Topic.Text=plan.Topic;
+        C("Rounds").Text=plan.Rounds;
+        P<CheckBox>("Continuous").IsChecked=plan.Continuous&&supportsLong;
+        editedTargets=true;
+        Warn("已恢复本窗口的讨论草稿，请核对参与窗口并重新授权。");
+      }
       ResetGrants();Update();
     }
     internal void Apply(Obj data){
@@ -397,7 +472,7 @@ namespace AgentDesk {
       var next=data.Get("proposal") as Obj;
       if(next!=null){
         if(proposal!=next.Str("id")){
-          Draft();proposal=next.Str("id");
+          SavePlan();Draft(false);proposal=next.Str("id");
           var proposer=next.Str("chair");
           if(proposer=="grok"||proposer=="codex")P<CheckBox>(proposer+"Join").IsChecked=true;
           RebuildChairs(proposer);
@@ -416,13 +491,22 @@ namespace AgentDesk {
         }
         Update();return;
       }
-      if(proposal!=""){Draft();}
       string id=data.Str("id");
+      bool wasProposal=proposal!="";
+      if(wasProposal)Draft(String.IsNullOrEmpty(id)||id==runId);
       if(String.IsNullOrEmpty(id)||skip==id){
-        if(running){Draft();Warn("连接已重置，请检查原窗口。");}
+        if(running){
+          running=owned=false;attendance=new Obj();ResetGrants();
+          total=transcript.Count;P<ProgressBar>("Progress").IsIndeterminate=false;
+          L("Heading").Text="上次讨论记录  ·  "+total+" 条";
+          L("State").Text="服务已重置，仅保留本窗口收到的发言。";
+          Show("ProjectDraft",false);Warn("请核对原会话。讨论不会自动重启。");
+        }
         Update();return;
       }
       if(id!=runId||editing){
+        if(!wasProposal&&!Object.Equals(data.Get("owned"),true))SavePlan();
+        RememberNotes();
         runId=id;editing=false;proposal="";lockedSide="";
         var keys=(data.Get("targets") as Obj).Keys.ToArray();
         foreach(var k in new[]{"grok","codex"})P<CheckBox>(k+"Join").IsChecked=keys.Contains(k);
@@ -431,7 +515,10 @@ namespace AgentDesk {
         Topic.Text=data.Str("topic");
         C("Chair").SelectedIndex=Array.IndexOf(Chairs,data.Str("chair"));
         P<TextBox>("Summary").Clear();
-        L("Mode").Text="多方讨论  ·  "+data.Str("author")+" 发起";
+        managedBy=data.Str("managedBy");
+        L("Mode").Text="多方讨论  ·  "+(String.IsNullOrEmpty(managedBy)?data.Str("author")+" 发起":"后台发起  "+managedBy);
+        L("Mode").ToolTip=L("Mode").Text;
+        if(savedPlan!=null)Warn("已同步其他窗口发起的讨论。结束后可恢复本窗口的未提交草稿。");
       }
       running=data.Str("state")=="running";
       currentRound=Convert.ToInt32(data.Get("round"));
@@ -499,6 +586,7 @@ namespace AgentDesk {
     }
     internal string Minutes(){
       var buf=new StringBuilder("议题  "+Topic.Text+"\n发起与汇总  "+Name(Chair)+"    "+(Continuous?"持续讨论":"约定 "+agreed+" 轮")+"\n");
+      if(!String.IsNullOrEmpty(managedBy))buf.AppendLine("后台发起  "+managedBy);
       foreach(var row in transcript)buf.Append("\n").Append(EntryTitle(row)).Append("\n").Append(row.Str("text")).Append("\n");
       return buf.ToString();
     }
@@ -527,41 +615,46 @@ namespace AgentDesk {
     async Task ChangePlan(bool finish){
       if(working||!running||!owned||!B(finish?"Finish":"Extend").IsEnabled)return;
       var extraRounds=ParseRounds(P<TextBox>("Extra").Text);
+      int stamp=connection;
       working=true;pending=Guid.NewGuid().ToString();Warn(null);Update();
       try{
         var r=await Call(new {op="meeting",action=finish?"finish":"extend",id=runId,owner,
           extra=finish?0:extraRounds,expectedRounds=agreed,logId=runId,after=transcript.Count});
-        if(!closed)Apply(r);
-      }catch(Exception e){Warn(Harness.SafeError(e));}
+        if(!closed&&stamp==connection)Apply(r);
+      }catch(Exception e){if(!closed&&stamp==connection)Warn(Harness.SafeError(e));}
       finally{working=false;Update();if(!closed)RefreshSoon();}
     }
     async Task Dismiss(){
+      int stamp=connection;
       working=true;pending=Guid.NewGuid().ToString();Update();
-      try{await Call(new {op="meeting",action="dismiss",id=proposal});Warn(null);Draft();}
-      catch(Exception e){Warn(Harness.SafeError(e));}
+      try{await Call(new {op="meeting",action="dismiss",id=proposal});if(!closed&&stamp==connection){Warn(null);Draft();}}
+      catch(Exception e){if(!closed&&stamp==connection)Warn(Harness.SafeError(e));}
       finally{working=false;Update();if(dirty)RefreshSoon();}
     }
     async Task Go(){
       if(!editing){Warn(null);Draft();await Load();return;}
       if(working||running||!B("Go").IsEnabled)return;
+      int stamp=connection;
       var seats=Seats;
       var targets=seats.ToDictionary(s=>s,s=>Target(s));
       var routes=seats.Where(s=>s.StartsWith("dsh")).ToDictionary(s=>s,s=>((WindowRow)C(s+"Target").SelectedItem).Route);
-      var request=new {op="meeting",action="start",owner,bound=observing,topic=Topic.Text.Trim(),rounds=Rounds,continuous=Continuous,chair=Chair,proposal,targets,seats,routes,
+      var request=new {op="meeting",action="start",owner,bound=subscribed,topic=Topic.Text.Trim(),rounds=Rounds,continuous=Continuous,chair=Chair,proposal,targets,seats,routes,
         grokAuto=Auto("grok"),codexAuto=Auto("codex"),nativeFirst=true,grants=seats.ToDictionary(s=>s,s=>Grant(s).IsChecked==true?targets[s]:"")};
       working=true;pending=Guid.NewGuid().ToString();Warn(null);Update();
       try{
         var r=await Call(request);
+        if(stamp!=connection)return;
         if(closed){await Call(new {op="meeting",action="stop",id=r.Str("id")});return;}
         Apply(r);
-      }catch(Exception e){Warn(Harness.SafeError(e));}
+      }catch(Exception e){if(!closed&&stamp==connection)Warn(Harness.SafeError(e));}
       finally{working=false;Update();if(dirty)RefreshSoon();}
     }
     async Task Stop(string side){
-      if(working||!running)return;
+      if(working||!running||!connected)return;
+      int stamp=connection;
       working=true;pending=Guid.NewGuid().ToString();Update();
-      try{Apply(await Call(new {op="meeting",action="stop",id=runId,side}));}
-      catch(Exception e){Warn(Harness.SafeError(e));}
+      try{var result=await Call(new {op="meeting",action="stop",id=runId,side});if(!closed&&stamp==connection)Apply(result);}
+      catch(Exception e){if(!closed&&stamp==connection)Warn(Harness.SafeError(e));}
       finally{working=false;Update();if(dirty)RefreshSoon();}
     }
  }

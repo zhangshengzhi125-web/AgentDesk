@@ -2,6 +2,7 @@ import {Work} from './work.js'
 import {Ledger} from './ledger.js'
 import {TaskDesk} from './tasks.js'
 import {Projects} from './projects.js'
+import {Control} from './control.js'
 import {Hub} from './hub.js'
 import {Changes,Wake,build,instance} from './events.js'
 import {randomUUID} from 'node:crypto'
@@ -59,6 +60,8 @@ export class Bridge {
     this.ledger=ledger
     this.tasks=new TaskDesk(this)
     this.projects=new Projects(this)
+    this.control=new Control(this)
+    this.grokRevision=0
     this.front=new Map()
     this.bindings=new Map()
     this.busy=new Set()
@@ -211,6 +214,7 @@ export class Bridge {
   }
   async dispatch(q,origin,source) {
     try {
+      if(q?.op==='control')return {ok:true,...await this.control.action(q,origin,source)}
       if(['meeting','mail','attend','standby','tasks','project','dispatch','worker','contact','contacts','new'].includes(q?.op))
         return {ok:true,...await this.hub.action(q,origin,source)}
       if(!['Codex','DSH','桌面协作台'].includes(origin))fail('该窗口未授权。')
@@ -235,7 +239,7 @@ export class Bridge {
         if(pinned&&!items.includes(pinned))items.push(pinned)
         const selected=rows.find(row=>row.id===this.selected[side])
         if (selected&&!items.includes(selected)) items.push(selected)
-        return wrap({release:4,loadedVersion:build,instance,supportsProjects:true,supportsTasks:true,supportsStandby:true,items,total:rows.length,bound:this.bindings.get(q.source)||''})
+        return wrap({release:4,loadedVersion:build,instance,supportsProjects:true,supportsControl:true,supportsTasks:true,supportsStandby:true,items,total:rows.length,bound:this.bindings.get(q.source)||''})
       }
       if (!idOk(id)) fail('需要完整的目标会话编号。')
       if (op==='select') {

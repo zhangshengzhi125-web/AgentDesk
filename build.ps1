@@ -18,11 +18,12 @@ try {
 
     $sources = @(Get-ChildItem -LiteralPath 'src' -Filter '*.cs' -File | ForEach-Object { $_.FullName })
     $flags += @('/resource:src\ProjectWindow.xaml,ProjectWindow.xaml','/resource:src\TaskWindow.xaml,TaskWindow.xaml','/resource:src\WorkWindow.xaml,WorkWindow.xaml','/resource:src\Window.xaml,Window.xaml','/resource:src\LiveWindow.xaml,LiveWindow.xaml','/resource:src\MeetingWindow.xaml,MeetingWindow.xaml',"/resource:$plugin\assets\bridge.png,bridge.png",'/win32icon:.build\bridge.ico')
+    $flags += @('/resource:src\ControlWindow.xaml,ControlWindow.xaml','/resource:dsh-plugin\control-schema.json,control-schema.json')
     $desktop = 'desktop'
     New-Item -ItemType Directory -Force -Path $desktop | Out-Null
     & $compiler @flags /target:winexe "/out:$desktop\AgentDesk.exe" @sources
     if ($LASTEXITCODE) { throw 'Bridge compilation failed.' }
-    & $compiler @flags /target:exe /main:BridgeChecks /out:.build\Checks.exe @sources tests\Checks.cs tests\ProjectChecks.cs
+    & $compiler @flags /target:exe /main:BridgeChecks /out:.build\Checks.exe @sources tests\Checks.cs tests\ProjectChecks.cs tests\ControlChecks.cs
     if ($LASTEXITCODE) { throw 'Test compilation failed.' }
     Copy-Item -LiteralPath "$plugin\chat.patch.yml" -Destination '.build\chat.patch.yml'
     & .\.build\Checks.exe

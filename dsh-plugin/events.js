@@ -11,7 +11,7 @@ export class Changes {
     await once(this.events,'changed',{signal})
   }
 }
-export const build='4.9.0'
+export const build='5.0.0'
 export const instance=randomUUID()
 
 // A monitor sees public opaque delivery IDs only. Text and pairing codes stay on

@@ -29,7 +29,7 @@ if (Test-Path -LiteralPath $package) {
        (Get-Content -LiteralPath "$package\package.json" -Raw | ConvertFrom-Json).name -ne $id) {throw 'Existing local directory left untouched.'}
 }
 New-Item -ItemType Directory -Path $package,(Split-Path $entry -Parent) -Force | Out-Null
-$files = @('icon.svg','events.js','ledger.js','outbox.js','xiaoge.js','tasks.js','projects.js','project-format.js','codex.js','grok.js','work.js','meeting.js','hub.js','bridge.js','client.js','index.js','cordis.patch.yml','package.json')
+$files = @('icon.svg','events.js','ledger.js','outbox.js','xiaoge.js','tasks.js','projects.js','control.js','control-schema.json','project-format.js','codex.js','grok.js','work.js','meeting.js','hub.js','bridge.js','client.js','index.js','cordis.patch.yml','package.json')
 if ((Test-Path -LiteralPath "$package\package.json") -and (Get-FileHash -LiteralPath "$package\package.json").Hash -ne (Get-FileHash -LiteralPath "$source\package.json").Hash) {
     $archive=Join-Path $base ('previous-bridge-'+(Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
     New-Item -ItemType Directory -Path $archive | Out-Null

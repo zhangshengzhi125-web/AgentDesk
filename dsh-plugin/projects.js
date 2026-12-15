@@ -63,6 +63,9 @@ export class Projects {
     const p=this.current
     return p?.state==='running'&&!step.waiting&&p.steps.get(step.role)===step&&same(p.members[step.role],side,id)
   }
+  recovery(){
+    return this.current?.recoverable?recoveryOptions(this.current):undefined
+  }
   status(){
     if(!this.current)return {state:'idle',revision:0}
     const {abort,steps,recoverable,...snapshot}=this.current
@@ -124,7 +127,7 @@ export class Projects {
     this.disposed=true
     if(isLive(this.current))this.close(this.current,'stopped','服务退出，项目不再投递。')
   }
-  async start(q){
+  async start(q,access){
     const previous=this.current
     if(this.starting||previous&&!['stopped','accepted'].includes(previous.state))fail('请先验收或结束当前项目。')
     if(q.confirmed!==true||!inRange(q.limit,1,12)||!inRange(q.retries,0,3))fail('请确认项目范围、拆单上限和返工次数。')
@@ -164,6 +167,10 @@ export class Projects {
           ...(development_scope!==undefined&&{development_scope})}
       }
       if(this.disposed||this.current!==previous)fail('服务或项目已变化，请刷新。')
+      if(access){
+        access.check()
+        p.policyId=access.policyId;p.managedBy=access.actor
+      }
       this.ensureAvailable(Object.values(p.members))
       makePrompt(p,'plan')
       this.current=p
@@ -187,7 +194,7 @@ export class Projects {
       if(this.current===p&&isLive(p))this.close(p,'blocked',e instanceof PublicError?e.message:'本步未能确认，已停止后续投递，请核对原任务。')
     })
   }
-  async reopen(previous,q){
+  async reopen(previous,q,access){
     const {action,index,revision,confirmed}=q
     const keys=['op','action','client','id','revision','index','confirmed']
     const single=action==='advance',lead=action==='coordinate'
@@ -220,6 +227,7 @@ export class Projects {
       }
       if(this.disposed||previous!==this.current||previous.state!=='blocked'||previous.revision!==revision)
         fail('项目或授权已变化，请刷新。')
+      access?.check()
       this.ensureAvailable(members)
       // Keep the plan and evidence, never a previous wait, ticket or live step.
       const p={...previous,abort:new AbortController(),steps:new Map(),items:structuredClone(previous.items),
@@ -234,8 +242,9 @@ export class Projects {
         makePrompt(p,'implement')
       }
       this.current=p
-      this.update(p,'第 '+index+' 项，'+(single?'本人已确认独立，单独执行并复核。':lead?'本人交原协调方决定后续处理。':
-        '本人确认返工，本项追加 '+q.extra+' 次。'+note))
+      const by=access?access.actor+' 按后台授权':'本人'
+      this.update(p,'第 '+index+' 项，'+by+(single?'已确认独立，单独执行并复核。':lead?'交原协调方决定后续处理。':
+        '确认返工，本项追加 '+q.extra+' 次。'+note))
       this.launch(p,this.drive(p,single?index:0,lead?index:0))
       return this.status()
     }finally{this.starting=false}

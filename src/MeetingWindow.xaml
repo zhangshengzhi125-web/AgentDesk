@@ -60,6 +60,7 @@
    <StackPanel>
     <DockPanel>
      <Button Name="Dismiss" Content="撤回提议" DockPanel.Dock="Right" Visibility="Collapsed" Padding="10,6"/>
+      <Button Name="PreviousNotes" Content="复制以往总结" DockPanel.Dock="Right" Visibility="Collapsed" Padding="10,6" Margin="0,0,6,0" ToolTip="复制本窗口中之前填写的个人总结，不含本场内容。"/>
      <TextBlock Name="Mode" TextTrimming="CharacterEllipsis" Text="多方讨论" FontWeight="Bold" FontSize="22"/>
     </DockPanel>
     <TextBlock Margin="0,7,0,13" Style="{StaticResource subtle}" Text="仅讨论，不派单。每轮各发言一次，发起方在最后一轮汇总。" TextWrapping="Wrap"/>
