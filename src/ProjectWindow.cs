@@ -20,7 +20,8 @@ namespace AgentDesk {
     static readonly string[] Slots={"Lead","A","B","C","D","E","F","G"};
     const int Minimum=3;
     int size=Minimum,capacity=Minimum,maxParallel=1;
-    bool haveOptions,codexMembers,grokAvailable,supportsRecovery;
+    bool haveOptions,codexMembers,grokAvailable,supportsRecovery,supportsGit;
+    string Repo {get{return T("Repo").Text.Trim();}}
     const string LeadPolicy="协调方可在原范围内决定返工或挂起，次数用尽可每次追加 1–3 次，无需逐次确认。回报和复核意见均重复时挂起。不能扩权、改派或代你验收。";
     const string IndependentPolicy="仅继续前置任务已通过、写入路径不冲突的任务。权限不足或触及停止条件时整个项目停止派单。";
     const string RecoveryPolicy="只发给原成员，已通过项不重做。工作台不会自动接入原会话，Codex 或 Grok 可能需要重发值守指令。模型调用可能消耗额度。";
@@ -32,6 +33,7 @@ namespace AgentDesk {
         case "running":return "进行中";case "waiting":return "等待接入";
         case "paused":return "已暂停";case "review":return "待人工验收";
         case "blocked":return "待核对";case "stopped":return "已停止";
+        case "interrupted":return "已中断";
         case "accepted":return "已验收";default:return "待设置";
       }
     }
@@ -208,7 +210,12 @@ namespace AgentDesk {
         };
         B("Duty"+role).Click+=(s,e)=>CopyDuty(role);
       }
-      foreach(string name in new[]{"Scope","Goal","Criteria","Sheet","ReportPath"})T(name).TextChanged+=(s,e)=>Invalidate();
+      foreach(string name in new[]{"Scope","Goal","Criteria","Sheet","ReportPath","Repo"})T(name).TextChanged+=(s,e)=>Invalidate();
+      B("ChooseRepo").Click+=(s,e)=>{
+        using(var pick=new System.Windows.Forms.FolderBrowserDialog{Description="选择 Git 仓库根目录",ShowNewFolderButton=false}){
+          if(pick.ShowDialog()==System.Windows.Forms.DialogResult.OK)T("Repo").Text=pick.SelectedPath;
+        }
+      };
       C("Limit").SelectionChanged+=(s,e)=>Invalidate();
       C("Retries").SelectionChanged+=(s,e)=>Invalidate();
       C("Parallel").SelectionChanged+=(s,e)=>Invalidate();
@@ -246,6 +253,7 @@ namespace AgentDesk {
       B("Pause").Click+=async(s,e)=>await Write(Phase=="paused"?"resume":"pause");
       B("Stop").Click+=async(s,e)=>await Write("stop");
       B("Accept").Click+=async(s,e)=>await Accept();
+      B("Restore").Click+=async(s,e)=>await Restore();
       B("New").Click+=async(s,e)=>{if(!Finished||writing)return;NewDraft();await Refresh(true);};
       B("Copy").Click+=(s,e)=>{
         if(Draft)return;
@@ -293,7 +301,7 @@ namespace AgentDesk {
       size=Minimum;
       Part<ScrollViewer>("MemberList").ScrollToTop();
       foreach(var role in Slots){C(role).SelectedIndex=-1;ResetDevelopment(role);}
-      foreach(var name in new[]{"Scope","Criteria","Sheet","ReportPath"})T(name).Clear();
+      foreach(var name in new[]{"Scope","Criteria","Sheet","ReportPath","Repo"})T(name).Clear();
       C("Limit").SelectedItem=4;C("Retries").SelectedItem=1;
       Part<CheckBox>("LeadAuto").IsChecked=supportsRecovery;
       Part<CheckBox>("Independent").IsChecked=false;
@@ -326,6 +334,7 @@ namespace AgentDesk {
         Part<CheckBox>("Independent").IsChecked=false;
       }
       codexMembers=Object.Equals(data.Get("supportsCodexMembers"),true);
+      supportsGit=Object.Equals(data.Get("supportsGit"),true);
       grokAvailable=rows.Any(p=>p.Side=="grok");
       int advertised;
       capacity=Int32.TryParse(Convert.ToString(data.Get("maxMembers")),out advertised)?
@@ -403,6 +412,8 @@ namespace AgentDesk {
       bool run=Phase=="running"||Phase=="waiting",paused=Phase=="paused",review=Phase=="review";
       Show("Setup",Draft);Show("Consent",Draft);Show("Start",Draft);
       Show("RecoverySetup",Draft&&supportsRecovery);
+      Show("GitSetup",Draft&&(supportsGit||Repo!=""));
+      B("ChooseRepo").IsEnabled=supportsGit;
       L("RetryLabel").Text=LeadAuto?"每单初始返工":"每单最多返工";
       AutomationProperties.SetName(C("Retries"),L("RetryLabel").Text+"次数");
       UpdateRecovery();
@@ -410,6 +421,10 @@ namespace AgentDesk {
       B("New").Content=heldDraftSize>0?"恢复草稿":"新项目";
       Show("Pause",!Finished&&(run||paused));Show("Stop",!Draft&&!Finished);
       Show("Accept",!Finished&&review);
+      bool rebind=Phase=="blocked"&&!Processing&&snapshot.Str("source")=="dsh"&&snapshot.Get("recovery")!=null&&HasGrok;
+      Show("Restore",!Finished&&(Phase=="interrupted"||rebind));
+      B("Restore").Content=rebind?"更新 Grok 登记":"核对并恢复";
+      B("Restore").IsEnabled=online&&(Phase=="interrupted"||rebind);
       Part<ScrollViewer>("Setup").IsEnabled=editing;
       B("Reload").IsEnabled=!writing&&!dialog&&!reading;
       B("New").IsEnabled=online;B("Accept").IsEnabled=online&&review;
@@ -420,7 +435,8 @@ namespace AgentDesk {
       B("Pause").ToolTip=paused?"继续投递后续任务。":"暂停后续派单，已送达的任务可能仍会完成。";
       L("Phase").Text=Draft?"待设置":detached?"上次记录":Label(Phase);
       L("LeadText").Text=Draft?"先约定目标和权限。协调窗口拆单"+(LeadAuto?"并处理复核问题":"")+"，每单由不同成员执行和复核，最后由你验收。":
-        Finished?"项目记录保留在本机服务内存中。请在新建项目或退出 DSH 前复制。":
+        Finished?"可从独立服务与档案查看已保存的项目记录。":
+        Phase=="interrupted"?"项目记录已载入，原授权失效。请核对最后一次投递和实际交付，确认后才能恢复。":
         Phase=="blocked"?"已停止派单。请核对原会话、执行证据与剩余权限，停止并撤权后无法恢复。":
         "关闭此面板后项目仍会继续。退出 DSH 会中断项目，重新连接不会自动重派。";
       Show("AddMember",Draft);
@@ -485,11 +501,14 @@ namespace AgentDesk {
         detached?"原服务已重置，当前只显示最后一次收到的记录。":
         Finished?(heldDraftSize>0?"可复制项目记录，或恢复本窗口的未提交草稿。":"可复制记录留存。"):review?"请核对成果与复核意见，确认满足验收标准后再验收。":
         Processing?"只使用原成员，不重做已通过项。请核实权限和证据。":
+        Phase=="interrupted"?"未重派。已通过项会保留，未确认的任务可能重复执行。":
         Phase=="blocked"?"请核对原会话和已执行的操作，不要重复派单。":
         paused?"已暂停后续投递。正在执行的操作可能仍会完成。":"暂停仅影响后续派单。停止后已送达的操作可能仍会完成。";
     }
     string Problem(){
       if(!haveOptions)return "正在读取可选会话…";
+      if(Repo!=""&&!supportsGit)return "服务不支持 Git 隔离，请更新服务或清空仓库路径。";
+      if(Repo!=""&&!Absolute(Repo))return "请输入本机 Git 仓库根目录的完整路径。";
       if(size>capacity)return "当前服务仅支持 "+capacity+" 个窗口。请升级服务或移除多余成员。";
       if(Parallel<1||Parallel>ParallelLimit)return "请重新选择并行上限。";
       var people=Roles.Select(Choice).ToArray();
@@ -548,7 +567,7 @@ namespace AgentDesk {
         Warn("已复制本项目的值守指令，请发到"+RoleName(role)+"的原对话（尾号 "+Tail(p.Id)+"）。");
       }catch(Exception){Warn("复制失败，请重试。");}
     }
-    string StartAction {get{return Independent?"startIndependent":LeadAuto?"startManaged":Parallel>1?"startParallel":size>Minimum?"startGroup":"start";}}
+    string StartAction {get{return Repo!=""?"startIsolated":Independent?"startIndependent":LeadAuto?"startManaged":Parallel>1?"startParallel":size>Minimum?"startGroup":"start";}}
     internal object StartRequest(){
       if(!Draft||Problem()!=null||Grant.IsChecked!=true||!connected)throw new BridgeException("请再次核对项目设置和授权范围。");
       var request=new Obj{{"op","project"},{"action",StartAction},{"goal",T("Goal").Text.Trim()},
@@ -557,6 +576,7 @@ namespace AgentDesk {
         {"members",Roles.ToDictionary(Key,k=>Choice(k).Target(Development(k)))},
         {"sheet",HasGrok?T("Sheet").Text.Trim():""},{"report",HasGrok?T("ReportPath").Text.Trim():""},{"confirmed",true}};
       if(Independent||LeadAuto){request["independent"]=Independent;request["leadAuto"]=LeadAuto;}
+      if(Repo!="")request["repo"]=Repo;
       return request;
     }
     bool Confirm(string text,string title,bool detailed=false,string verb="确认授权并启动"){
@@ -592,15 +612,53 @@ namespace AgentDesk {
         (Parallel>1?"仅将独立且写入路径不重叠的任务安排在同一批，每个窗口一次只接一单。路径约定无法隔离文件访问。":"")+
         (LeadAuto?"\n协调方自动介入。"+LeadPolicy:"")+
         (Independent?"\n挂起受阻项，继续无依赖任务。"+IndependentPolicy:"")+
+        (Repo==""?"":"\n\nGit 隔离起点  "+Repo+"\n授权在本机 AgentDesk 数据目录创建独立工作树和任务分支。各项只在自己的工作树中修改。原会话沿用原有文件访问权限，工作树不提供系统沙箱。不会自动合并。")+
         "\n成员可见计划和回报，执行沿用原权限，每次模型调用都可能消耗额度。"+
         "\n\n关闭页面后仍会继续。可在此暂停后续投递，或停止并撤销项目授权。";
     }
     async Task Start(){
       if(!Draft||!B("Start").IsEnabled)return;
       var request=StartRequest();
-      if(!Confirm(Confirmation(),"确认本次项目授权",LeadAuto||Independent||Roles.Any(k=>Development(k)!=null)))return;
+      if(!Confirm(Confirmation(),"确认本次项目授权",Repo!=""||LeadAuto||Independent||Roles.Any(k=>Development(k)!=null)))return;
       if(!Draft||!B("Start").IsEnabled||Closed||Json.Encode(request)!=Json.Encode(StartRequest()))return;
       await Write(StartAction,request);
+    }
+    async Task Restore(){
+      var data=snapshot;
+      bool rebind=Phase=="blocked";
+      if((!rebind&&Phase!="interrupted")||!B("Restore").IsEnabled)return;
+      var selected=new Obj();
+      var replacements=new StringBuilder();
+      if(HasGrok){
+        Obj options;
+        try{options=await MeetingWindow.Call(new {op="project",action="options"});}
+        catch(Exception e){Warn(Harness.SafeError(e));return;}
+        if(Closed||data!=snapshot||!B("Restore").IsEnabled)return;
+        var choices=Rows(options,"items").Where(i=>i.Str("side")=="grok").Select(i=>new Person(i)).ToList();
+        foreach(string role in Roles.Where(r=>Member(r).Side=="grok")){
+          if(choices.Count==0){Warn("请先登记所有需要恢复的 Grok 会话，再核对新编号。");return;}
+          var old=Member(role);
+          var pick=new ComboBox{ItemsSource=choices,DisplayMemberPath="Title",Margin=new Thickness(0,12,0,12)};
+          var ok=new Button{Content="使用所选登记",IsEnabled=false,HorizontalAlignment=HorizontalAlignment.Right,Padding=new Thickness(10,6,10,6)};
+          var box=new StackPanel{Margin=new Thickness(18)};
+          box.Children.Add(new TextBlock{Text=RoleName(role)+"原登记  "+old.Title+"\n请手动选择相应的新登记。不会按名称自动替换。",TextWrapping=TextWrapping.Wrap});
+          box.Children.Add(pick);box.Children.Add(ok);
+          var w=new Window{Owner=Window,Width=505,SizeToContent=SizeToContent.Height,Title="核对 Grok 原会话",Content=box,WindowStartupLocation=WindowStartupLocation.CenterOwner};
+          pick.SelectionChanged+=(s,e)=>ok.IsEnabled=pick.SelectedItem!=null;
+          ok.Click+=(s,e)=>w.DialogResult=true;
+          if(w.ShowDialog()!=true||Closed||data!=snapshot)return;
+          var chosen=(Person)pick.SelectedItem;
+          selected[Key(role)]=chosen.Id;
+          replacements.AppendLine(RoleName(role)+" 新登记  "+chosen.Title+"  "+chosen.Id);
+          choices.Remove(chosen);
+        }
+      }
+      string message=rebind?"只更新项目成员的 Grok 登记，保持停线，不派单。请核对原会话与新编号。\n":
+          "仅重新授权此项目，后台授权不恢复。请核实已送达的操作和最后回执。已通过项不会重做，未确认项可能再次执行并消耗额度。\n";
+      if(!Confirm(message+replacements.ToString()+"\n"+Record(),"核对项目及成员",true,rebind?"确认更新登记":"已核对原单，重新授权并继续"))return;
+      if(Closed||data!=snapshot||!B("Restore").IsEnabled)return;
+      string action=rebind?"rebind":"restore";
+      await Write(action,new {op="project",action=action,id=data.Str("id"),revision=data.Get("revision"),confirmed=true,grok=selected});
     }
     async Task Accept(){
       var data=snapshot;
@@ -772,7 +830,7 @@ namespace AgentDesk {
       if(Draft&&!writing&&(
         Roles.Any(k=>Choice(k)!=null)||size>Minimum||Parallel>1||Convert.ToInt32(C("Limit").SelectedItem)!=4||
         Convert.ToInt32(C("Retries").SelectedItem)!=1||Independent||LeadAuto!=supportsRecovery||
-        new[]{"Goal","Scope","Criteria","Sheet","ReportPath"}.Any(k=>T(k).Text.Length>0))){
+        new[]{"Goal","Scope","Criteria","Sheet","ReportPath","Repo"}.Any(k=>T(k).Text.Length>0))){
         heldDraftSize=size;
         foreach(var role in Slots)ResetDevelopment(role);
         Warn("已同步其他窗口发起的项目。本窗口的草稿保留到项目结束，可点“恢复草稿”继续编辑。");
@@ -800,7 +858,7 @@ namespace AgentDesk {
         jobs.Length>0&&index>0&&index<=jobs.Length?"第 "+index+" / "+jobs.Length+" 单":"共 "+jobs.Length+" 单";
       var bar=Part<ProgressBar>("Progress");
       bar.Maximum=Math.Max(1,jobs.Length);bar.Value=passed;
-      L("Footnote").Text="选择任务查看回报和复核意见。项目资料仅在本次服务中保留，需要时请复制记录。";
+      L("Footnote").Text="选择任务查看回报和复核意见。项目档案保存在本机，重载 DSH 后不会自动重派。";
       var labels=new[]{"跟随进度","项目约定与成员","事件与任务编号","协调窗口总结"}.Concat(
         jobs.Select((job,i)=>(i+1)+" · "+job.Str("state")+" · "+Short(job.Str("title"),56))).ToArray();
       if(!C("History").Items.OfType<string>().SequenceEqual(labels)){
@@ -829,6 +887,7 @@ namespace AgentDesk {
       if(Independent)buf.AppendLine(IndependentPolicy);
       buf.AppendLine("\n目标\n"+snapshot.Str("goal")+"\n\n范围与停止条件\n"+snapshot.Str("scope")+"\n\n验收标准\n"+snapshot.Str("criteria"));
       if(HasGrok)buf.AppendLine("\nGrok 任务单  "+snapshot.Str("sheet")+"\n回报目录  "+snapshot.Str("report"));
+      if(snapshot.Str("repo")!=null)buf.AppendLine("\nGit 仓库  "+snapshot.Str("repo")+"\n起始提交  "+snapshot.Str("base"));
       return buf.ToString();
     }
     static string StepText(Obj step,bool includeId){
@@ -892,7 +951,9 @@ namespace AgentDesk {
         var paths=((job.Get("paths") as IEnumerable)??new object[0]).OfType<string>().ToArray();
         group="\n第 "+job.Get("batch")+" 批   ·   "+(paths.Length==0?Independent?"只读，禁止写入文件":"单独执行，写入范围以项目约定为准":"写入路径\n"+String.Join("\n",paths));
       }
+      var space=job.Get("space") as Obj;
       return "第 "+(i+1)+" 单   ·   "+job.Str("state")+Dependencies(job)+"\n"+job.Str("title")+
+        (space==null?"":"\n工作树  "+space.Str("path")+"\n分支  "+space.Str("branch")+"\n可在独立服务与档案中读取变更。")+
         "\n执行成员 "+(owner??"—").ToUpperInvariant()+"   ·   复核成员 "+(reviewer??"—").ToUpperInvariant()+"   ·   尝试次数 "+job.Get("attempt")+
         (snapshot.ContainsKey("recovery")||snapshot.ContainsKey("leadAuto")||Extra(job)>0?
           "\n累计追加返工 "+Extra(job)+" 次   ·   剩余返工 "+Remaining(job)+" 次":"")+

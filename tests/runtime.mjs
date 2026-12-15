@@ -342,7 +342,7 @@ async function checkMcp() {
       const finished=await notified(()=>call('meeting',{action:'status'}),v=>v.state!=='running')
       assert.equal(finished.count,4)
       assert.equal(new Set(finished.log.map(r=>r.messageId)).size,4)
-      assert.equal(finished.loadedVersion,'5.0.0')
+      assert.equal(finished.loadedVersion,'5.1.0')
       console.log('PASS: local monitor, two notifications, four unique statements, real DSH host, simulated Grok responder')
       const info=await call('read',{id:window_id})
       const task_id=randomUUID()
@@ -583,6 +583,19 @@ try {
       name=JSON.parse(readFileSync(file)).name
       const old=(await call('list',{refresh:true})).items.find(r=>r.id===id)
       assert.ok(old)
+      if(process.argv.includes('--project')){
+        const {ProjectArchive}=await import('../dsh-plugin/archive.js')
+        const archive=new ProjectArchive(join(home,'AgentDesk'))
+        try{
+          const projects=archive.list().filter(row=>row.source==='dsh')
+          assert.equal(projects.filter(row=>row.state==='accepted').length,process.argv.includes('--trio')&&process.argv.includes('--standby')?6:4)
+          const last=archive.read(projects[0].id)
+          assert.equal(last.items.length,4)
+          assert(last.items.every(job=>job.report&&job.review&&job.state==='复核通过'))
+          assert(!last.policyId&&!last.steps&&!last.abort)
+          console.log('PASS: real DSH archive retains all accepted projects and four paired reports after restart')
+        }finally{archive.close()}
+      }
       const inspected=await work('inspect',{id})
       console.log('Cold session:',old.active,inspected.route,inspected.error)
       assert.deepEqual(inspected.route,before)

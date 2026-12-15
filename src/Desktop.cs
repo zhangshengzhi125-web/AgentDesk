@@ -383,6 +383,7 @@ namespace AgentDesk
             {
                 try { new Mcp(args[0]=="--grok-mcp").Run(); return 0; } catch (IOException) { return 1; }
             }
+            if (args.Length==1 && args[0]=="--projects")return new Application().Run(new ServiceWindow().Window);
             if (args.Length != 0 && !(args.Length==1 && args[0]=="--standalone")) return 2;
             var app = new Application();
             return app.Run(args.Length==1 ? new Desktop().Window : new LiveDesktop().Window);

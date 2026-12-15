@@ -440,6 +440,9 @@ public static class ProjectChecks {
       snapshot["state"]="review";snapshot["summary"]="请验收两份交付。";p.Render(snapshot);
       Check(button("Accept").IsEnabled&&button("Accept").Visibility==Visibility.Visible&&edit("Details").Text.Contains("请验收"),"manual acceptance");
       Check(p.Record().Contains("sample-ticket")&&p.Record().Contains("页码边界")&&p.Record().Contains("请验收"),"export includes evidence");
+      snapshot["state"]="interrupted";p.Render(Row(snapshot));
+      Check(button("Restore").IsEnabled&&button("Restore").Visibility==Visibility.Visible&&!button("Accept").IsEnabled&&
+        button("Pause").Visibility!=Visibility.Visible&&button("DutyLead").Visibility!=Visibility.Visible,"interrupted project requires reconciliation");
       snapshot["state"]="accepted";p.Render(snapshot);
       Check(button("New").IsEnabled&&button("Stop").Visibility==Visibility.Collapsed&&button("DutyLead").Visibility==Visibility.Collapsed,"terminal state");
       var incoming=new ProjectWindow("来自上一次讨论的结论");

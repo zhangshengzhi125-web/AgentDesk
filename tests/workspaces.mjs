@@ -1,0 +1,153 @@
+import assert from 'node:assert/strict'
+import {execFileSync} from 'node:child_process'
+import {randomUUID} from 'node:crypto'
+import {existsSync} from 'node:fs'
+import {link,mkdir,mkdtemp,readFile,realpath,rm,symlink,writeFile} from 'node:fs/promises'
+import {tmpdir} from 'node:os'
+import {join} from 'node:path'
+import {createSpace,inspectRepo,reviewSpace,verifySpace} from '../dsh-plugin/workspaces.js'
+import {PublicError} from '../dsh-plugin/codex.js'
+
+// All repos, Git config, project metadata and task files live under the
+// disposable directory. Never use the checkout containing this test.
+const scratch=await mkdtemp(join(await realpath(tmpdir()),'agentdesk-git-'))
+const windows=process.platform==='win32'
+const repo=join(scratch,'测试 & demo'),projectId=randomUUID()
+process.env.AGENTDESK_DATA=join(scratch,'data')
+const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!/^GIT_/i.test(k)))
+Object.assign(env,{GIT_CONFIG_GLOBAL:windows?'NUL':'/dev/null',GIT_CONFIG_NOSYSTEM:'1'})
+const git=(dir,...args)=>execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.test',
+  '-c','core.hooksPath='+join(scratch,'empty-hooks'),'-C',dir,...args],
+  {cwd:scratch,env,windowsHide:true,encoding:'utf8'}).trim()
+const reject=async task=>assert.rejects(task,e=>e instanceof PublicError&&!e.message.includes(scratch))
+const write=(dir,name,data)=>writeFile(join(dir,name),data)
+try{
+  await mkdir(repo)
+  git(repo,'init','--quiet','-b','main')
+  await reject(inspectRepo(repo))
+  await reject(inspectRepo('.'))
+  await reject(inspectRepo(join(scratch,'not-existing')))
+  await mkdir(join(repo,'sub'))
+  await write(repo,'demo.txt','original\n')
+  await write(repo,'delete.txt','delete me\n')
+  await write(repo,'.gitignore','*.ignored\n')
+  await write(repo,'.gitattributes','demo.txt diff=special\n')
+  git(repo,'add','.')
+  git(repo,'commit','-qm','first')
+  const first=git(repo,'rev-parse','HEAD')
+  await reject(inspectRepo(join(repo,'sub')))
+  await write(repo,'new.txt','added\n')
+  await reject(inspectRepo(repo))
+  git(repo,'add','new.txt')
+  await reject(inspectRepo(repo))
+  git(repo,'commit','-qm','second')
+  const base=git(repo,'rev-parse','HEAD')
+  const selected=await inspectRepo(repo)
+  assert.deepEqual(selected,{repo,base})
+  const input={...selected,projectId,index:1}
+  for(const bad of [{index:0},{index:13},{index:'1'},{projectId:'../outside'},{projectId:'-b'},{base:first},{base:'HEAD'}])
+    await reject(createSpace({...input,...bad}))
+  console.log('PASS: only clean committed repository roots, pinned starting commit and bounded project identities')
+
+  // Local hooks, diff drivers and caller-supplied Git variables must not run.
+  const hookDir=join(repo,'.git','hooks'),marker=join(scratch,'hook-ran')
+  await mkdir(hookDir,{recursive:true})
+  await writeFile(join(hookDir,'post-checkout'),'#!/bin/sh\necho hook > "'+marker.replaceAll('\\','/')+'"\n',{mode:0o755})
+  git(repo,'config','diff.external','agentdesk-never-invoke')
+  git(repo,'config','diff.special.textconv','agentdesk-never-invoke')
+  process.env.GIT_DIR=join(scratch,'wrong-dir')
+  process.env.GIT_INDEX_FILE=join(scratch,'wrong-index')
+  process.env.GIT_EXTERNAL_DIFF='agentdesk-never-invoke'
+  const [a,b]=await Promise.all([createSpace(input),createSpace({repo,projectId,index:2})])
+  assert.equal(a.base,b.base)
+  assert.notEqual(a.path,b.path)
+  assert.notEqual(a.branch,b.branch)
+  assert.equal(existsSync(marker),false)
+  assert.equal(git(repo,'branch','--show-current'),'main')
+  assert.equal(git(a.path,'branch','--show-current'),a.branch)
+  assert.equal(await verifySpace(JSON.parse(JSON.stringify(a))),base)
+  const empty=await reviewSpace(b)
+  assert.deepEqual(empty,{head:base,files:[],diff:'',truncated:false,fingerprint:empty.fingerprint})
+  await reject(createSpace(input))
+  console.log('PASS: two parallel worktrees, hooks suppressed, inherited Git variables ignored, duplicate checkout refused')
+
+  await write(a.path,'demo.txt','committed change\n')
+  git(a.path,'add','demo.txt')
+  git(a.path,'commit','-qm','task')
+  const head=git(a.path,'rev-parse','HEAD')
+  await write(a.path,'demo.txt','staged change\n')
+  git(a.path,'add','demo.txt')
+  git(a.path,'rm','--quiet','delete.txt')
+  await write(a.path,'demo.txt','unstaged change\n')
+  await write(a.path,'未跟踪 文件.txt','new work\n')
+  await write(a.path,'secret.ignored','must not appear')
+  const before=git(a.path,'status','--porcelain')
+  const actual=await reviewSpace(a)
+  assert.equal(actual.head,head)
+  assert.equal(actual.truncated,false)
+  assert.deepEqual(Object.fromEntries(actual.files.map(f=>[f.path,f.status])),{'demo.txt':'M','delete.txt':'D','未跟踪 文件.txt':'?'})
+  for(const phrase of ['+committed change','+staged change','+unstaged change','+new work','-delete me'])
+    assert.ok(actual.diff.includes(phrase),phrase)
+  assert.ok(!actual.diff.includes('must not appear'))
+  assert.equal(git(a.path,'status','--porcelain'),before)
+  assert.equal(git(repo,'status','--porcelain'),'')
+  assert.equal(git(repo,'rev-parse','HEAD'),base)
+  assert.equal(await readFile(join(b.path,'demo.txt'),'utf8'),'original\n')
+  assert.equal(await readFile(join(repo,'demo.txt'),'utf8'),'original\n')
+  console.log('PASS: committed, staged, unstaged, deleted and new files reviewed without modifying either index or source')
+
+  const repeat=await reviewSpace(a)
+  assert.deepEqual(repeat,actual)
+  await write(a.path,'未跟踪 文件.txt','new work')
+  const edited=await reviewSpace(a)
+  assert.equal(actual.diff,edited.diff)
+  assert.notEqual(actual.fingerprint,edited.fingerprint)
+  console.log('PASS: stable evidence digest changes with the original data even if a final newline is the only edit')
+
+  for(const bad of [{path:repo},{path:b.path},{repo:b.path},{branch:'main'},{index:2},{projectId:randomUUID()},{base:first},{base:head}])
+    await reject(reviewSpace({...a,...bad}))
+  git(b.path,'switch','--detach','--quiet')
+  await reject(reviewSpace(b))
+  git(b.path,'switch','--quiet',b.branch)
+  git(repo,'config','filter.untrusted.smudge','agentdesk-never-invoke')
+  await reject(inspectRepo(repo))
+  await reject(reviewSpace(b))
+  git(repo,'config','--unset','filter.untrusted.smudge')
+  console.log('PASS: mismatched metadata, earlier ancestor, detached checkout and external filters refused')
+
+  const include='includeIf.onbranch:agentdesk/**.path'
+  await write(scratch,'conditional.gitconfig','[filter "conditional"]\n  smudge = agentdesk-never-invoke\n')
+  git(repo,'config',include,join(scratch,'conditional.gitconfig').replaceAll('\\','/'))
+  assert.deepEqual(await inspectRepo(repo),selected)
+  await reject(createSpace({...input,index:3}))
+  assert.equal(existsSync(join(process.env.AGENTDESK_DATA,'AgentDesk','worktrees',projectId,'3','demo.txt')),false)
+  git(repo,'config','--unset',include)
+  console.log('PASS: target-branch filter configuration blocked before checkout')
+
+  await write(b.path,'demo.txt',Buffer.from([0,1,2]))
+  assert.equal((await reviewSpace(b)).truncated,true)
+  await write(b.path,'demo.txt','original\n')
+  await write(scratch,'outside.txt','outside contents')
+  await link(join(scratch,'outside.txt'),join(b.path,'alias.txt'))
+  await write(b.path,'binary.bin',Buffer.from([0,10,22]))
+  if(!windows)await symlink(join(scratch,'outside.txt'),join(b.path,'outside.txt'))
+  const partial=await reviewSpace(b)
+  assert.equal(partial.truncated,true)
+  assert.ok(!partial.diff.includes('outside contents'))
+  await write(b.path,'demo.txt','"\\你好'.repeat(90000)+'\n')
+  await Promise.all(Array.from({length:380},(_,i)=>write(b.path,'sample-'+i+'.txt','sample\n')))
+  const huge=await reviewSpace(b)
+  assert.equal(huge.truncated,true)
+  assert.ok(huge.files.length<=350&&huge.diff.includes('你好'))
+  assert.ok(Buffer.byteLength(JSON.stringify(huge))<275000)
+  console.log('PASS: external links and binary payloads omitted, oversized review explicitly marked and bounded')
+
+  const overlap=randomUUID(),folder=join(process.env.AGENTDESK_DATA,'AgentDesk','worktrees',overlap)
+  await symlink(repo,folder,windows?'junction':'dir')
+  await reject(createSpace({...input,projectId:overlap}))
+  assert.equal(existsSync(join(repo,'1.json')),false)
+  assert.equal(git(repo,'status','--porcelain'),'')
+  console.log('PASS: directory redirection cannot place a new worktree or reservation in the source')
+}finally{
+  await rm(scratch,{recursive:true,force:true,maxRetries:3})
+}

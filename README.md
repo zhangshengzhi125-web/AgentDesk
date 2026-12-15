@@ -2,15 +2,31 @@
 
 在 Windows 上组织 DeepSeek Harness（DSH）、Codex 和 Grok Build 的原会话协作。可以先讨论方案，再把结论转成项目草稿。确认成员和权限后，协调窗口拆分任务，成员分批开发、交叉复核，最后由你验收。
 
-**[下载 5.0.0 Windows 版](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v5.0.0/AgentDesk-5.0.0-Windows-x64.zip)**　·　[SHA256SUMS.txt](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v5.0.0/SHA256SUMS.txt)　·　[版本说明](https://github.com/zhangshengzhi125-web/AgentDesk/releases/tag/v5.0.0)　·　[使用指南](docs/guide.md)
+**[下载已发布的 5.0.0 Windows 版](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v5.0.0/AgentDesk-5.0.0-Windows-x64.zip)**　·　[SHA256SUMS.txt](https://github.com/zhangshengzhi125-web/AgentDesk/releases/download/v5.0.0/SHA256SUMS.txt)　·　[版本说明](https://github.com/zhangshengzhi125-web/AgentDesk/releases/tag/v5.0.0)　·　[使用指南](docs/guide.md)
 
-**5.0.0 支持从 Codex 和 DeepSeek 原会话直接操作后台。** 在工作台左上角打开 **后台授权**，选定用途、窗口和范围，核对后启用。助手就能用 `bridge_control` 启动项目、暂停或恢复、处理受阻任务、组织讨论和派单。工作台自动同步进度，操作来源和结果可在 **后台授权与动态** 查看。[查看设置步骤和对话示例](docs/guide.md#从原会话操作后台)
+## 5.1.0 本地预览
+
+本分支增加了独立项目、项目档案和 Git 代码审查。上面的 5.0.0 下载链接指向上一版。使用 5.1.0 预览包时先完整解压，使用本分支源码时先运行 `build.ps1`。在根目录双击 **打开独立项目.cmd**，或在 PowerShell 执行以下命令。
+
+```powershell
+.\desktop\AgentDesk.exe --projects
+```
+
+- **独立项目**　点 **启动独立服务**。需要 Windows x64、.NET Framework 4.8 和 PATH 中的 Node.js 22.13 或更高版本。无需安装 DSH 插件。配置本机 Codex 或按[智能体接入协议](docs/adapters.md)添加其他程序，再选择协调方和 2 至 7 名成员。程序启动后通过事件同步进度，关闭面板仍可继续执行。
+- **恢复项目**　独立项目和 5.1.0 原会话项目按步骤保存。中断后先[核对在途任务](docs/guide.md#项目档案与中断恢复)，由本人重新授权。此前通过的任务不会重做。
+- **隔离与审查**　为项目选择本机 Git 仓库，每单从相同提交建立工作树。可在档案中按任务查看[代码变更](docs/workspaces.md)。验收时再次核对变更，不会自动合并或推送。
+
+![项目中断后查看任务差异和恢复选项，示例数据](docs/images/service-changes.png)
+
+## 原会话协作
+
+**支持从 Codex 和 DeepSeek 原会话直接操作后台。** 在工作台左上角打开 **后台授权**，选定用途、窗口和范围，核对后启用。助手就能用 `bridge_control` 启动项目、暂停或恢复、处理受阻任务、组织讨论和派单。工作台自动同步进度，操作来源和结果可在 **后台授权与动态** 查看。[查看设置步骤和对话示例](docs/guide.md#从原会话操作后台)
 
 **后台默认关闭。** 启用后，所有本机 Codex 和 DeepSeek 会话均可在批准范围内反复操作，查看参与窗口、授权内容和任务回报。只有你能授权、撤权和验收。关闭面板后授权仍有效，撤销授权、刷新或退出 DSH 后失效。升级前请先保存记录，安装后刷新 DSH、重开工作台并重启 Codex。
 
 **协调方可自动处理复核问题。** 从项目面板新建时默认启用，后台项目需在授权时单独勾选。协调方可按原任务决定返工、挂起，或在次数用尽时为该项追加 1 至 3 次返工。可多次追加，模型调用会消耗额度。希望自己决定次数时，请关闭自动介入。
 
-需要在一项挂起时继续其他工作，可勾选 **挂起受阻项，继续无依赖任务**。在同一次 DSH 服务运行期间，可从 **处理受阻任务** 恢复，保留已通过项。[查看依赖设置、处理步骤和停止条件](docs/guide.md#处理受阻任务)
+需要在一项挂起时继续其他工作，可勾选 **挂起受阻项，继续无依赖任务**。可从 **处理受阻任务** 恢复，保留已通过项。[查看依赖设置、处理步骤和停止条件](docs/guide.md#处理受阻任务)
 
 ![项目设置示例，已开启协调方自动介入和独立推进](docs/images/project-coordinator-controls.png)
 
@@ -38,7 +54,7 @@
 
 ## 安装 Windows 版
 
-需要 Windows 10 或 11 x64、.NET Framework 4.8、已在本机成功启动过的 DSH 桌面端，以及 PowerShell 能找到的 `codex.exe`。DSH 插件要求 `>=0.3.0-rc.1 <0.4.0`。使用 Grok 时另需 Grok Build。
+以下安装步骤用于原会话协作。需要 Windows 10 或 11 x64、.NET Framework 4.8、已在本机成功启动过的 DSH 桌面端，以及 PowerShell 能找到的 `codex.exe`。DSH 插件要求 `>=0.3.0-rc.1 <0.4.0`。使用 Grok 时另需 Grok Build。
 
 1. 下载上面的 Windows ZIP 和校验文件。用 `Get-FileHash .\AgentDesk-5.0.0-Windows-x64.zip -Algorithm SHA256` 核对摘要。
 2. 首次安装时解压到计划长期保留的位置。**升级时保留原安装目录**，先等待任务和讨论结束，保存草稿、纪要和项目记录。备份后，将新版文件更新到含有原 `install.ps1` 的同一目录。Codex 仍会引用该目录，避免多套一层文件夹。
@@ -48,7 +64,7 @@
 .\install.ps1
 ```
 
-4. 点击 DSH 顶栏的刷新按钮重新加载插件，若仍显示旧版，再正常退出并重新打开 DSH。从桌面快捷方式打开 **AgentDesk 多方协作台**，核对工作台和服务均显示 5.0.0。
+4. 点击 DSH 顶栏的刷新按钮重新加载插件，若仍显示旧版，再正常退出并重新打开 DSH。从桌面快捷方式打开 **AgentDesk 多方协作台**，核对工作台和服务均显示所安装的版本号。
 5. **重启 Codex**，让原会话加载 `bridge_control` 和项目成员工具 `bridge_project_work`。可在 Codex 或 DeepSeek 中说「请只用 bridge_control 查看授权状态」。首次显示未授权属正常情况。
 6. 使用 Grok 时请让 Grok Build 重载 MCP 工具。DSH 刷新后临时登记可能失效。若项目面板提示 **Grok 尚未登记**，请到工作台的 Grok 页接入原对话，再回项目面板刷新。
 
@@ -95,7 +111,12 @@ GitHub 自动生成的源码压缩包不含编译程序。请从仓库根目录�
 node tests/queue-recovery.mjs
 node tests/control.mjs
 node tests/project-format.mjs
-node tests/project.mjs
+node tests/project.mjs --git
+node tests/project-archive.mjs
+node tests/workspaces.mjs
+node tests/adapters.mjs
+node tests/service.mjs
+.\tests\service-link.ps1
 node tests/codex-member.mjs
 node tests/thread-pages.mjs
 node tests/standby.mjs
@@ -109,7 +130,8 @@ node tests/assurance.mjs
 ## 数据与授权
 
 - 讨论只允许交换本场文字。后台授权可分别选择项目、讨论和派单，窗口间读写另行授权。使用已连接的模型可能消耗额度。
-- 关闭项目面板后项目仍会继续。要结束后续投递，请点 **停止并撤权**。退出或重载 DSH 会中断项目，重连后不会自动重派。
+- 关闭项目面板后项目仍会继续。要结束后续投递，请点 **停止并撤权**。退出或重载 DSH 会中断原会话项目。独立项目由本机独立服务执行，不受 DSH 退出影响。
 - AgentDesk 使用本机 Windows 命名管道通信，模型请求由各宿主处理。跨服务共享内容前请核对目标与授权范围。
+- **项目档案为本机明文数据**，含目标、范围、成员、任务回报和本地路径。请勿在任务中填写密钥，勿将数据目录加入代码仓库。
 - 事件记录保存在 `%LOCALAPPDATA%\AgentDesk`。直接派发并允许排队时，待投递正文会加密保存。另行勾选保存回报后，本机会保留文本回报。
 - 本项目为独立的社区工具。界面截图使用示例数据。

@@ -1,6 +1,8 @@
 import {randomUUID} from 'node:crypto'
 import {isAbsolute} from 'node:path'
 import {fail,PublicError} from './codex.js'
+import {inspectRepo} from './workspaces.js'
+import {prepareTree,verifyChanges,verifyDelivery} from './project-git.js'
 import {parsePlan,parseReview,parseIntervention,allowance,makePrompt,memberKeys,canDevelop,maxMembers,maxParallel} from './project-format.js'
 
 const roleName=role=>role==='lead'?'协调方':'窗口 '+role.toUpperCase()
@@ -39,10 +41,13 @@ function recoveryOptions(p){
 }
 
 // One desktop-authorized project at a time, never inferred from a discussion.
-// Every concurrent task must match its own in-memory seat reservation.
-// There is no general dispatch grant or replay across service restarts.
+// Project records survive a service restart, but authority never does.
 export class Projects {
   constructor(b){this.b=b}
+  attach(archive,source){
+    this.archive=archive
+    this.current=archive.acquire(source)
+  }
   reserved(side,id,projectId){
     const p=this.current
     return !!isLive(p)&&p.id!==projectId&&(p.seats||Object.keys(p.members)).some(k=>same(p.members[k],side,id))
@@ -61,7 +66,8 @@ export class Projects {
   }
   issuing(step,side,id){
     const p=this.current
-    return p?.state==='running'&&!step.waiting&&p.steps.get(step.role)===step&&same(p.members[step.role],side,id)
+    return p?.state==='running'&&!step.waiting&&p.steps.get(step.role)===step&&same(p.members[step.role],side,id)&&
+      (!this.archive||this.archive.owns())
   }
   recovery(){
     return this.current?.recoverable?recoveryOptions(this.current):undefined
@@ -86,7 +92,7 @@ export class Projects {
     append('dsh',dsh.slice(0,200))
     append('grok',this.b.grok.local.values())
     append('codex',codex)
-    return {items,maxMembers,maxParallel,supportsCodexMembers:true,supportsRecovery:true}
+    return {items,maxMembers,maxParallel,supportsCodexMembers:true,supportsRecovery:true,supportsGit:true}
   }
   update(p,note,task_id,display=note){
     p.revision++
@@ -94,8 +100,19 @@ export class Projects {
       p.note=display
       p.events.push({text:note,time:Date.now(),task_id})
     }
-    this.b.meeting.changed()
+    if(this.archive&&!this.storageFailure){
+      try{this.archive.save(p)}
+      catch{
+        this.storageFailure=true
+        const error='项目进度未能安全保存。已停止后续投递，请检查本机存储并核对原单。'
+        if(isLive(p))this.close(p,'blocked',error)
+        else {p.note=error;this.changed()}
+        fail(error)
+      }
+    }
+    this.changed()
   }
+  changed(){this.b.meeting.changed()}
   close(p,state,note,recoverable=false){
     // Stopping after a block adds one event, but the desktop still needs both causes.
     const priorBlock=state==='stopped'&&p.state==='blocked'?p.note:null
@@ -106,6 +123,11 @@ export class Projects {
       if(['开发中','复核中','返工中','待复核','待返工','待协调'].includes(item.state))item.state=p.stage
     }
     p.abort.abort()
+    note=this.cancelSteps(p,note)
+    p.steps.clear()
+    this.update(p,note,undefined,priorBlock?priorBlock+'\n'+note:note)
+  }
+  cancelSteps(p,note){
     for(const step of p.steps.values()){
       const active=this.b.tasks.rows.get(step.task_id)
       if(active?.project===step&&['working','queued','waiting'].includes(active.state)){
@@ -113,21 +135,31 @@ export class Projects {
         catch{active.revoked=true;note+=' 第 '+step.index+' 项撤销回执未确认，请核对原单。'}
       }
     }
-    p.steps.clear()
     for(const {id} of Object.values(p.members)){
       const wait=this.b.wake.pending.get(id)
       if(wait?.project_id===p.id)wait.close()
     }
-    this.update(p,note,undefined,priorBlock?priorBlock+'\n'+note:note)
+    return note
   }
   disconnect(side,id){
     if(this.reserved(side,id))this.close(this.current,'blocked','成员已断开登记，后续投递停止。请先核对原单。')
   }
   dispose(){
     this.disposed=true
-    if(isLive(this.current))this.close(this.current,'stopped','服务退出，项目不再投递。')
+    const archive=this.archive
+    this.archive=null
+    try{
+      // Keep the last durable step and its id for reconciliation. A voluntary
+      // desktop Stop, unlike process shutdown, is a permanent terminal event.
+      if(isLive(this.current)){
+        // If disk I/O fails on shutdown, acquire() reconciles the last save.
+        try{archive?.interrupt(this.current.id)}catch{this.storageFailure=true}
+        this.close(this.current,'stopped','服务退出，项目不再投递。')
+      }
+    }finally{archive?.close()}
   }
   async start(q,access){
+    if(this.storageFailure)fail('项目档案不可用，请检查本机存储。')
     const previous=this.current
     if(this.starting||previous&&!['stopped','accepted'].includes(previous.state))fail('请先验收或结束当前项目。')
     if(q.confirmed!==true||!inRange(q.limit,1,12)||!inRange(q.retries,0,3))fail('请确认项目范围、拆单上限和返工次数。')
@@ -136,15 +168,18 @@ export class Projects {
       state:'running',kind:'plan',stage:stageName.plan,current:0,items:[],events:[],summary:'',abort:new AbortController(),
       steps:new Map(),parallel:q.parallel===undefined?1:q.parallel,batch:0}
     const workers=memberKeys(q.members)
+    if(q.members.lead.side==='adapter')fail('请在独立服务中核对适配器。')
     const roles=['lead',...workers]
     const developers=workers.filter(k=>canDevelop(q.members[k])).length
-    p.independent=q.action==='startIndependent'
+    const isolated=q.action==='startIsolated'
+    if(isolated&&(access||!q.repo)||!isolated&&q.repo!==undefined)fail('请在项目面板核对 Git 隔离范围。')
+    p.independent=isolated?q.independent===true:q.action==='startIndependent'
     p.leadAuto=q.leadAuto===true
     if(q.independent!==undefined&&q.independent!==p.independent||p.independent&&q.independent!==true||
-       q.leadAuto!==undefined&&typeof q.leadAuto!=='boolean'||!p.independent&&p.leadAuto!==(q.action==='startManaged'))
+       q.leadAuto!==undefined&&typeof q.leadAuto!=='boolean'||!isolated&&!p.independent&&p.leadAuto!==(q.action==='startManaged'))
       fail('请核对协调介入和独立推进选项。')
     const min=q.action==='startParallel'?2:1
-    if(!inRange(p.parallel,min,p.independent||p.leadAuto||min===2?Math.min(maxParallel,developers,q.limit):1))
+    if(!inRange(p.parallel,min,isolated||p.independent||p.leadAuto||min===2?Math.min(maxParallel,developers,q.limit):1))
       fail('请确认并行上限，不能超过执行成员数、拆单上限或 '+maxParallel+' 单。')
     if(q.action==='startGroup'&&roles.length<4)fail('项目成员不完整，请刷新并重新确认。')
     const requested=roles.map(k=>q.members[k])
@@ -157,6 +192,7 @@ export class Projects {
     }
     this.starting=true
     try{
+      if(isolated)Object.assign(p,await inspectRepo(location(q.repo,'Git 仓库根目录')))
       const {items}=await this.options(requested.filter(r=>r.side==='codex').map(r=>r.id))
       for(const role of roles){
         const {id,side,route,development_scope}=q.members[role]
@@ -191,10 +227,17 @@ export class Projects {
   }
   launch(p,work){
     work.catch(e=>{
-      if(this.current===p&&isLive(p))this.close(p,'blocked',e instanceof PublicError?e.message:'本步未能确认，已停止后续投递，请核对原任务。')
+      if(this.current!==p||!isLive(p))return
+      try{this.close(p,'blocked',e instanceof PublicError?e.message:'本步未能确认，已停止后续投递，请核对原任务。')}
+      catch(error){
+        // A retiring writer cannot persist the shutdown event after takeover.
+        // update() already revoked its steps and notified the local desktop.
+        if(!this.storageFailure)throw error
+      }
     })
   }
   async reopen(previous,q,access){
+    if(this.storageFailure)fail('项目档案不可用，请检查本机存储。')
     const {action,index,revision,confirmed}=q
     const keys=['op','action','client','id','revision','index','confirmed']
     const single=action==='advance',lead=action==='coordinate'
@@ -249,13 +292,67 @@ export class Projects {
       return this.status()
     }finally{this.starting=false}
   }
+  async restore(p,q){
+    const rebind=q.action==='rebind'
+    const state=rebind?'blocked':'interrupted'
+    if(!this.archive||this.storageFailure||this.starting||this.disposed||p.state!==state||
+       q.confirmed!==true||q.revision!==p.revision||q.id!==p.id)fail('请刷新项目并确认原单已核对。')
+    if(rebind&&(p.source!=='dsh'||p.policyId||!p.recoverable||!Object.entries(p.members).some(([key,m])=>
+        m.side==='grok'&&typeof q.grok?.[key]==='string'&&q.grok[key]!==m.id)))fail('当前项目没有需要更新的 Grok 登记。')
+    this.starting=true
+    try{
+      const members=await this.checkRestore(p,q)
+      if(this.disposed||this.current!==p||p.state!==state||q.revision!==p.revision)
+        fail('项目记录已变化，未重新派单。')
+      if(rebind){
+        p.members=members
+        this.update(p,'本人已核对并更新 Grok 登记，项目仍停线，未发出任务。',undefined,p.note)
+        return this.status()
+      }
+      const next={...p,members,events:p.events.slice(),items:structuredClone(p.items),abort:new AbortController(),
+        state:'running',steps:new Map(),recoverable:false}
+      delete next.interruptedSteps
+      // An acknowledged implementation goes to review, never to a second
+      // implementation. Only a manually reconciled, incomplete attempt can retry.
+      for(const item of next.items){
+        if(['开发中','返工中'].includes(item.state)){
+          item.attempt--
+          item.state=item.attempt?'待返工':'待执行'
+          item.retryInterrupted=true
+        }else if(item.state==='复核中')item.state='待复核'
+      }
+      this.current=next
+      this.update(next,'本人已核对中断时的任务，重新授权未完成工作。通过项不重做，原后台授权未恢复。')
+      this.launch(next,next.items.length?this.drive(next):this.run(next))
+      return this.status()
+    }finally{this.starting=false}
+  }
+  async checkRestore(p,q){
+    const members=structuredClone(p.members)
+    memberKeys(members)
+    const {items}=await this.options(Object.values(members).filter(m=>m.side==='codex').map(m=>m.id))
+    for(const [role,m] of Object.entries(members)){
+      if(m.side==='grok'&&q.grok?.[role]){
+        const entry=items.find(i=>same(i,'grok',q.grok[role]))
+        if(!entry)fail('Grok 登记已变更。请重新选择。')
+        m.id=entry.id;m.title=entry.title
+      }
+      if(!items.some(i=>same(m,i.side,i.id)))fail(roleName(role)+'的原会话不可用，请核对后再恢复。')
+      if(m.side==='dsh')await this.b.work.guard(m.id,m.route)
+    }
+    if(new Set(Object.values(members).map(m=>m.id)).size!==Object.keys(members).length)
+      fail('恢复时须为每位成员选择不同的会话。')
+    this.ensureAvailable(Object.values(members))
+    return members
+  }
   async action(q){
     if(q.action==='options')return this.options()
     if(q.action==='status')return this.status()
     // Older services must reject an expanded roster instead of silently using A and B.
-    if(['start','startGroup','startParallel','startManaged','startIndependent'].includes(q.action))return this.start(q)
+    if(['start','startGroup','startParallel','startManaged','startIndependent','startIsolated'].includes(q.action))return this.start(q)
     const p=this.current
     if(!p||p.id!==q.id)fail('项目已变化，请刷新。')
+    if(q.action==='restore'||q.action==='rebind')return this.restore(p,q)
     if(['recover','advance','coordinate'].includes(q.action))return this.reopen(p,q)
     if(q.action==='pause'&&['running','waiting'].includes(p.state)){
       p.state='paused';this.update(p,'暂停后续投递，已发出的任务仍可能完成。')
@@ -264,6 +361,10 @@ export class Projects {
     }else if(q.action==='stop'&&!['accepted','stopped'].includes(p.state)){
       this.close(p,'stopped','已撤销本项目授权。已交付的任务请到原窗口核对，未自动重试。')
     }else if(q.action==='accept'&&p.state==='review'&&q.revision===p.revision){
+      if(p.repo){
+        await verifyDelivery(p)
+        if(this.disposed||this.current!==p||p.state!=='review'||q.revision!==p.revision)fail('进度已变化，请重新核对。')
+      }
       this.close(p,'accepted','用户已核对项目结果并验收。')
     }else fail('项目状态已变化或当前操作不可用。')
     return this.status()
@@ -304,6 +405,12 @@ export class Projects {
     const item=p.items[index-1]
     const stage=kind==='implement'&&item?.attempt>1?'返工':stageName[kind]
     const title=(index?'第 '+index+' 项 · ':'')+stage+' · '+roleName(role)
+    const isolated=p.repo&&['implement','review'].includes(kind)
+    if(isolated){
+      const created=await prepareTree(p,index)
+      p.abort.signal.throwIfAborted()
+      if(created)this.update(p,'第 '+index+' 项已隔离至 '+item.space.path)
+    }
     const prompt=makePrompt({...p,current:index},kind)
     const task=side==='grok'?JSON.stringify({
       title:'项目 '+p.id.slice(-6)+' · '+title+(item?' · '+item.title+' · '+item.task:''),
@@ -336,10 +443,15 @@ export class Projects {
       const row=this.b.tasks.rows.get(step.task_id)
       if(!row||row.project!==step)fail('原任务记录已变化，请人工核对。')
       if(row.state==='reported'){
-        p.steps.delete(role)
-        this.sync(p)
         const response=row.report.trim()
         if(!response||response.startsWith('【阻塞】'))fail(title+'，'+clipped(response||'回报为空。',800))
+        if(isolated)await verifyChanges(p,index,kind)
+        p.steps.delete(role)
+        this.sync(p)
+        if(kind==='implement'){
+          item.report=response
+          item.state='待复核'
+        }
         this.update(p,title+'，已收到回报。',step.task_id)
         return response
       }
@@ -357,7 +469,7 @@ export class Projects {
     }
   }
   async unpaused(p){
-    while(p.state==='paused')await this.b.meeting.changes.wait(this.b.meeting.changes.revision,p.abort.signal)
+    while(p.state==='paused')await this.changes.wait(this.changes.revision,p.abort.signal)
     p.abort.signal.throwIfAborted()
   }
   // One queue per original conversation. A shared reviewer reads one report
@@ -378,10 +490,11 @@ export class Projects {
           const item=p.items[index-1]
           if(kind==='implement'){
             if(allowance(p,item)<1)fail('本项返工额度不足，已停止派单。')
-            if(item.attempt){
+            if(item.attempt&&!item.retryInterrupted){
               const {attempt,report,review}=item
               ;(item.history??=[]).push({attempt,report,review})
             }
+            delete item.retryInterrupted
             item.attempt++
             item.state=item.attempt>1?'返工中':'开发中'
             const report=await this.issue(p,kind,role,index)
@@ -423,15 +536,21 @@ export class Projects {
   async run(p){
     const reply=await this.issue(p,'plan','lead')
     p.abort.signal.throwIfAborted()
-    const plan=parsePlan(reply,p.limit,memberKeys(p.members),p.parallel,p.independent)
+    const plan=parsePlan(reply,p.limit,memberKeys(p.members),p.parallel,p.independent||!!p.repo)
+    this.checkPlan(p,plan)
     // Reject the whole plan before the first dispatch, including later batches.
-    if(plan.some(item=>!canDevelop(p.members[item.owner])))fail('计划将仅文字复核的 Codex 成员指定为执行方，已停止派单。')
+    if(plan.some(item=>!canDevelop(p.members[item.owner])))fail(p.source==='service'?
+      '计划将只读成员指定为执行方，已停止派单。':'计划将仅文字复核的 Codex 成员指定为执行方，已停止派单。')
     p.items=plan.map((x,i)=>{
       const batch=p.parallel===1?i+1:x.batch
       return {...x,batch,attempt:0,report:'',review:'',state:'待执行'}
     })
     this.update(p,'已拆分 '+plan.length+' 项，'+(p.parallel===1?'将依次开发和交叉复核。':'分 '+p.items.at(-1).batch+' 批，每批最多 '+p.parallel+' 单。'))
     await this.drive(p)
+  }
+  get changes(){return this.b.meeting.changes}
+  checkPlan(p,plan){
+    if(p.repo&&plan.some(job=>job.dependsOn.length))fail('Git 隔离要求每项从相同基线独立完成，请合并存在依赖的步骤。')
   }
   async intervene(p,index){
     await this.unpaused(p)
@@ -457,14 +576,14 @@ export class Projects {
       let remaining=[]
       for(const [i,item] of p.items.entries()){
         if(item.batch!==batch||only&&i+1!==only)continue
-        if(item.state==='待返工'||item.state==='待执行'&&(only||readyDeps(p,item)||
+        if(['待返工','待复核','待协调'].includes(item.state)||item.state==='待执行'&&(only||readyDeps(p,item)||
             !p.independent&&p.items.every(x=>x.batch>=batch||passed(x))))remaining.push(i+1)
       }
       if(!remaining.length)continue
       p.batch=batch
       while(remaining.length){
-        await this.phase(p,remaining,'implement')
-        await this.phase(p,remaining,'review')
+        await this.phase(p,remaining.filter(i=>['待执行','待返工'].includes(p.items[i-1].state)),'implement')
+        await this.phase(p,remaining.filter(i=>p.items[i-1].state==='待复核'),'review')
         for(const i of remaining)if(p.items[i-1].state==='待协调')await this.intervene(p,i)
         remaining=remaining.filter(i=>p.items[i-1].state==='待返工')
       }

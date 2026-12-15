@@ -97,6 +97,14 @@
      <TextBox Name="Scope" Height="76" MaxLength="1000" AutomationProperties.Name="允许的范围和停止条件"/>
      <TextBlock Text="验收标准" Margin="0,13,0,6" Style="{StaticResource Caption}"/>
      <TextBox Name="Criteria" Height="72" MaxLength="1000" AutomationProperties.Name="验收标准"/>
+     <StackPanel Name="GitSetup" Visibility="Collapsed" Margin="0,12,0,0">
+       <TextBlock Text="每项使用独立 Git 工作树（可选）" Style="{StaticResource Caption}"/>
+       <DockPanel Margin="0,6,0,3">
+         <Button DockPanel.Dock="Right" Name="ChooseRepo" Content="选仓库" Style="{StaticResource Small}" Margin="6,0,0,0"/>
+         <TextBox Name="Repo" MaxLength="1000" AcceptsReturn="False" MaxHeight="68" AutomationProperties.Name="Git 仓库根目录"/>
+       </DockPanel>
+       <TextBlock Style="{StaticResource Minor}" Text="留空沿用原目录。选定后，各项从同一干净提交开始，不自动合并。原会话须有权访问新目录。可在独立服务与档案里审查代码。"/>
+     </StackPanel>
      <WrapPanel Margin="0,12,0,0">
       <StackPanel Orientation="Horizontal" Margin="0,0,10,4">
        <TextBlock Text="拆单上限" Margin="0,0,6,0" Style="{StaticResource Caption}"/>
@@ -184,6 +192,7 @@
       <Button Name="Pause" Content="暂停" Margin="8,0,0,0" Visibility="Collapsed"/>
       <Button Name="Stop" Content="停止并撤权" Foreground="#AA332D" Background="#FDEDE9" Margin="8,0,0,0" Visibility="Collapsed"/>
       <Button Name="OpenRecovery" Content="处理受阻任务" Background="#3456CD" Foreground="White" Margin="8,0,0,0" Visibility="Collapsed"/>
+      <Button Name="Restore" Content="核对并恢复" Background="#3456CD" Foreground="White" Margin="8,0,0,0" Visibility="Collapsed"/>
       <Button Name="ConfirmRecovery" Background="#3456CD" Foreground="White" Margin="8,0,0,0" Visibility="Collapsed"/>
       <Button Name="Accept" Content="确认验收" Background="#107659" Foreground="White" Margin="8,0,0,0" Visibility="Collapsed"/>
       <Button Name="New" Content="新项目" Margin="8,0,0,0" Visibility="Collapsed"/>

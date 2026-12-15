@@ -22,7 +22,8 @@ const shape=(obj,keys)=>obj!==null&&typeof obj==='object'&&!Array.isArray(obj)&&
 
 // A Codex member can always review supplied text. Only the explicit per-seat
 // grant from the desktop makes that member eligible to own an implementation.
-export const canDevelop=member=>member.side!=='codex'||Object.hasOwn(member,'development_scope')
+export const canDevelop=member=>member.side==='adapter'?member.develop===true:
+  member.side!=='codex'||Object.hasOwn(member,'development_scope')
 
 // The desktop may serialize the seats in any order. Only a contiguous
 // selection starting at A is valid, with a separate lead.
@@ -30,8 +31,9 @@ export function memberKeys(members){
   const count=Object.keys(members??{}).length-1
   const keys=slots.slice(0,count)
   if(!within(count,2,maxMembers)||!shape(members,['lead',...keys])||
-     !['codex','dsh','grok'].includes(members.lead?.side)||
-     !keys.every(k=>['dsh','grok','codex'].includes(members[k]?.side)))
+     !(members.lead?.side==='adapter'?
+       keys.every(k=>members[k]?.side==='adapter'&&typeof members[k].develop==='boolean'):
+       ['codex','dsh','grok'].includes(members.lead?.side)&&keys.every(k=>['dsh','grok','codex'].includes(members[k]?.side))))
     fail('请选择一个协调窗口和 2 至 7 名连续编号的成员。')
   for(const k of ['lead',...keys]){
     const member=members[k]
@@ -233,13 +235,13 @@ function recovery(p,item){
 
 export function makePrompt(p,kind){
   const members=p?.members
-  const roles={dsh:'DSH',grok:'Grok',codex:'Codex'}
+  const roles={dsh:'DSH',grok:'Grok',codex:'Codex',adapter:'独立智能体'}
   const keys=memberKeys(members)
   const owners=keys.filter(k=>canDevelop(members[k]))
   const parallel=p.parallel===undefined?1:p.parallel
   if(!within(p.limit,1,12)||!within(p.retries,0,3)||!Array.isArray(p.items)||p.items.length>p.limit||
       !within(parallel,1,Math.min(owners.length,maxParallel))||p.items.some(item=>!owners.includes(item?.owner)))fail(incomplete)
-  const grouped=parallel>1,independent=p.independent===true,leadAuto=p.leadAuto===true
+  const grouped=parallel>1,independent=p.independent===true||!!p.repo,leadAuto=p.leadAuto===true
   const paths=(grouped||independent)&&validateBatches(p.items,parallel,keys,independent)
   const base=[
     '【自动项目协作】'+line(p.id,100,incomplete),
@@ -252,13 +254,15 @@ export function makePrompt(p,kind){
   let instructions
   if(kind==='plan'){
     const two=!grouped&&!independent&&keys.length===2
+    const separate=p.source==='service'||!!p.repo
     const example={title:'任务标题',owner:owners[0],...(!two&&{reviewer:keys.find(k=>k!==owners[0])}),task:'交付内容和验证方法',
-      ...(grouped&&{batch:1}),...((grouped||independent)&&{paths:['src/example.js']}),...(independent&&{dependsOn:[]})}
+      ...(grouped&&{batch:1}),...((grouped||independent)&&{paths:separate&&!p.repo?[]:['src/example.js']}),...(independent&&{dependsOn:[]})}
     const fields=Object.keys(example).join('、')
     instructions=[
       '【拆分计划】协调窗口只分析文字，不执行任务，不调用其它工具。将目标拆为 1 至 '+p.limit+' 项，按依赖顺序排列。'+
         (leadAuto?'每项初始返工额度为 '+p.retries+' 次。单项复核问题由协调窗口在原授权范围内决定返工、挂起或追加返工次数，不得自行扩权。':'每项最多返工 '+p.retries+' 次。'),
-      keys.map(k=>'窗口 '+k.toUpperCase()+' 为 '+roles[members[k].side]+(canDevelop(members[k])?'':'（仅文字复核）')).join('，')+'。按工作需要分配，不必让每位成员都参与。',
+      keys.map(k=>'窗口 '+k.toUpperCase()+' 为 '+roles[members[k].side]+(members[k].side==='adapter'?'「'+members[k].title+'」':'')+
+        (canDevelop(members[k])?'':members[k].side==='adapter'?'（仅只读复核）':'（仅文字复核）')).join('，')+'。按工作需要分配，不必让每位成员都参与。',
       ...keys.filter(k=>members[k].side==='codex'&&canDevelop(members[k])).map(k=>
         '【Codex 成员 '+k.toUpperCase()+' 的开发和测试范围】\n'+members[k].development_scope),
       'owner 只能从小写编号 '+owners.join('、')+' 中选择。每项工作必须同时符合项目范围和执行成员的单独授权。Codex 复核只看本单文字证据。',
@@ -271,7 +275,11 @@ export function makePrompt(p,kind){
         independent?'路径必须在用户已授权范围内。无需写入时 paths 用 []，该项单独一批，禁止写入文件。需要写入却无法确认范围时立即停线。':
         '路径必须在用户已授权范围内。依赖前序结果、共享写入、路径别名或不确定是否独立时，拆到不同批次。无法明确写入路径或无需写入时 paths 用 []，该项单独一批。'
       ]:[]),
-      ...(independent?[
+      ...(separate?[
+        (grouped?'':'顺序执行时每项单独一批，不填 batch。')+
+        (p.repo?'本项目按任务建立 Git 工作树，每项从相同基线开始。':'本项目只处理文字，所有 paths 必须为 []。')+
+        '所有 dependsOn 必须为 []。需要共享成果的步骤合为一项。'
+      ]:independent?[
         (grouped?'':'顺序执行时每项单独一批，不填 batch。')+
         '每项必须填写 dependsOn 数组，列出所依赖的任务序号。序号按 items 排列从 1 开始，只能填写更早批次的整数序号，不重复。[] 表示独立。',
         '需要前项成果、共享写入路径或路径存在别名时，分到后续批次并明确依赖关系。不能确定独立性时，依赖此前所有任务并单独分批。仅当前置项全部复核通过才可执行。单项挂起时可继续无依赖任务。'
@@ -290,7 +298,9 @@ export function makePrompt(p,kind){
         independent?'本项独占本批，禁止写入文件。':
         '本项独占本批，仅按用户明确授权和本项交付要求处理。写入范围不明确时禁止写入。')+
       '\n上列约定不增加实际权限。不得借助别名或链接扩大范围。发现越界、冲突或无法确认边界时立即停止。':''
-    const task='第 '+p.current+' 项 · '+title+'\n【本项交付要求】\n'+line(item.task,1000,incomplete)+boundary+recovery(p,item)
+    const directory=p.repo&&item.space&&!(kind==='review'&&members[item.reviewer].side==='codex')?
+      '\n【用户指定的隔离工作区】\n'+item.space.path+'\n本项只能在此工作树内按原授权操作。禁止写入原仓库、切换分支、合并或推送。如原会话无权访问此目录，立即报告阻塞。':''
+    const task='第 '+p.current+' 项 · '+title+'\n【本项交付要求】\n'+line(item.task,1000,incomplete)+boundary+directory+recovery(p,item)
     if(kind==='implement'){
       const redo=item.attempt>1||!!item.review
       const member=members[item.owner]

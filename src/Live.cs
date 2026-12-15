@@ -109,7 +109,9 @@ namespace AgentDesk
                         byte[] bytes=Json.Utf8.GetBytes(Json.Encode(request==null?(object)new {side,op,id,text,refresh,ticket,number,target,client=fromCodex?"Codex":"desktop"}:Envelope(request,client))+"\n");
                         pipe.Write(bytes,0,bytes.Length);
                         var job = reader.ReadLineAsync();
-                        if (!job.Wait(hold?Timeout.Infinite:24000,token)) throw new BridgeException("DSH 响应超时。请先查看原窗口，避免重复发送。");
+                        var command=request==null?null:Json.Decode<Obj>(Json.Encode(request));
+                        bool verify=command.Str("op")=="project"&&command.Str("action")=="accept";
+                        if (!job.Wait(hold?Timeout.Infinite:verify?115000:24000,token)) throw new BridgeException("DSH 响应超时。请先查看原窗口，避免重复发送。");
                         var line=job.GetAwaiter().GetResult();
                         if (line==null||line.Length>2000000) throw new BridgeException(Offline);
                         var result=Json.Decode<Obj>(line);

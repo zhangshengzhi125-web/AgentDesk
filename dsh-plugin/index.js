@@ -3,6 +3,7 @@ import {mkdirSync,writeFileSync,renameSync,readFileSync,unlinkSync} from 'node:f
 import {join} from 'node:path'
 import {randomUUID} from 'node:crypto'
 import {Ledger} from './ledger.js'
+import {ProjectArchive} from './archive.js'
 import {Bridge} from './bridge.js'
 import {build,instance} from './events.js'
 
@@ -31,6 +32,7 @@ function listen(bridge) {
       let request
       try {request=JSON.parse(line.slice(0,end))} catch {socket.destroy();return}
       const notify=value=>{if(!socket.destroyed)socket.write(JSON.stringify(value)+'\n')}
+      if(request?.client==='desktop'&&request.op==='project'&&request.action==='accept')socket.setTimeout(120000)
       if(request?.op==='monitor'&&request.client==='Grok'){
         const id=request.target
         if(!bridge.grok.local.get(id)?.code||bridge.projects.reserved('grok',id))return socket.end()
@@ -95,6 +97,7 @@ export function apply(ctx) {
   const root=join(process.env.AGENTDESK_DATA||process.env.LOCALAPPDATA,'AgentDesk')
   mkdirSync(root,{recursive:true})
   const bridge=new Bridge(ctx,undefined,undefined,new Ledger(join(root,'events.sqlite')))
+  bridge.projects.attach(new ProjectArchive(root),'dsh')
   ctx.effect(()=>()=>bridge.dispose())
   ctx.on('session/event',(session,event)=>bridge.event(session,event))
   ctx.on('agent/assistant-stream',payload=>bridge.stream(payload))

@@ -53,6 +53,7 @@ namespace AgentDesk
         MeetingWindow meeting;
         ProjectWindow projects;
         ControlWindow backend;
+        ServiceWindow service;
         bool supportsControl;
         bool supportsProjects;
         bool supportsTasks,supportsStandby;
@@ -119,6 +120,13 @@ namespace AgentDesk
                     active.Closed+=(a,b)=>taskWindows.Remove(key);
                     active.Show();
                 }else {active.WindowState=WindowState.Normal;active.Activate();}
+            };
+            Btn("ServiceDesk").Click+=(s,e)=>{
+                if(service==null){
+                    service=new ServiceWindow();service.Window.Owner=Window;
+                    service.Window.Closed+=(a,b)=>service=null;
+                    service.Window.Show();
+                }else {service.Window.WindowState=WindowState.Normal;service.Window.Activate();}
             };
             Btn("Backend").Click+=(s,e)=>{
                 if(backend==null){
@@ -362,7 +370,7 @@ namespace AgentDesk
             Btn("Projects").IsEnabled=connected&&supportsProjects;
             Btn("Backend").IsEnabled=connected&&supportsControl;
             if(!connected)Btn("Backend").Content="后台授权";
-            Btn("Projects").ToolTip=supportsProjects?"设置协调窗口、拆单及交叉复核":"请点击 DSH 顶栏刷新按钮，加载 5.0.0 项目服务。";
+            Btn("Projects").ToolTip=supportsProjects?"设置协调窗口、拆单及交叉复核":"请点击 DSH 顶栏刷新按钮，加载 5.1.0 项目服务。";
             Btn("Tasks").IsEnabled=connected&&currentRelease&&!choosing&&(!AtGrok||valid);
             if(OfflineGrok)valid=false;
             Btn("Configure").IsEnabled=valid&&currentRelease&&!busy&&!sending&&!choosing;

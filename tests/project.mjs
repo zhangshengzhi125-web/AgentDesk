@@ -2,14 +2,16 @@
 // desktop conversations or user-installed adapter is needed.
 import assert from 'node:assert/strict'
 import {randomUUID} from 'node:crypto'
-import {copyFileSync,existsSync,mkdirSync,readFileSync,readdirSync,writeFileSync} from 'node:fs'
+import {copyFileSync,existsSync,mkdirSync,mkdtempSync,readFileSync,readdirSync,writeFileSync} from 'node:fs'
+import {tmpdir} from 'node:os'
 import {dirname,join,resolve} from 'node:path'
 import {fileURLToPath,pathToFileURL} from 'node:url'
 import {setImmediate as turn} from 'node:timers/promises'
 import {fixtureInbox} from './fixture-inbox.mjs'
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'..')
-const scratch=join(root,'.build','project-'+randomUUID())
+// Leave room for Git object names when the checkout is already deeply nested.
+const scratch=process.argv.includes('--git')?mkdtempSync(join(tmpdir(),'ad-p-')):join(root,'.build','project-'+randomUUID())
 const plugin=join(scratch,'dsh-plugin')
 mkdirSync(plugin,{recursive:true})
 // Never import a user's local.json, even when run directly from the installation.
@@ -89,7 +91,7 @@ async function scenario(name,test){
   const controller=new AbortController(),signal=controller.signal
   let timer
   const timeout=new Promise((_,reject)=>{
-    timer=setTimeout(()=>reject(Error('No event in '+name)),8000)
+    timer=setTimeout(()=>reject(Error('No event in '+name)),process.argv.includes('--git')?120000:8000)
   })
   const wait=async predicate=>{
     const changes=bridge.meeting.changes
@@ -175,6 +177,40 @@ async function scenario(name,test){
     console.log('PASS: '+name)
   }finally{clearTimeout(timer);controller.abort();bridge.dispose()}
 }
+
+if(process.argv.includes('--git'))await scenario('DSH isolated worktree, matching prompt and diff, changed delivery cannot be accepted',async({
+  home,options,project,state,status,reply,receive
+})=>{
+  const {execFileSync}=await import('node:child_process')
+  const repo=join(home,'sample');mkdirSync(repo)
+  const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!/^GIT_/i.test(key)))
+  Object.assign(env,{GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:process.platform==='win32'?'NUL':'/dev/null'})
+  const git=(...args)=>execFileSync('git',['-c','user.email=demo@example.test','-c','user.name=Example',
+    '-c','core.hooksPath='+join(home,'disabled'),...args],{cwd:repo,env,encoding:'utf8',windowsHide:true}).trim()
+  git('init','-q','-b','main')
+  writeFileSync(join(repo,'base.txt'),'base')
+  git('add','.');git('commit','-qm','fixture')
+  await denied(project('start',{...options,repo}))
+  await denied(project('startIsolated',{...options,repo},'DSH 助手'))
+  const {id}=await good(project('startIsolated',{...options,repo}))
+  const prompt=await reply('lead',JSON.stringify({items:[{owner:'a',reviewer:'b',task:'create file',title:'Feature',
+    paths:['result.txt'],dependsOn:[]}]}))
+  assert(prompt.includes('Git 工作树'))
+  const task=await receive('a')
+  const {space}= (await status()).items[0]
+  assert(task.text.includes(space.path)&&space.path!==repo)
+  const file=join(space.path,'result.txt')
+  writeFileSync(file,'sample')
+  task.reply('finished')
+  assert((await reply('b',review())).includes(space.path))
+  await reply('lead','ready')
+  const {revision}=await state('review')
+  writeFileSync(file,'unreviewed')
+  await denied(project('accept',{id,revision}))
+  writeFileSync(file,'sample')
+  assert.equal((await good(project('accept',{id,revision}))).state,'accepted')
+  assert.equal(git('status','--porcelain'),'')
+})
 
 await scenario('desktop-only start, explicit approval and bounded distinct members',async({
   project,options,seats,team,codex,codexTeam,grok,counts,status

@@ -39,6 +39,7 @@ export class TaskDesk {
   changed(){if(!this.aborter.signal.aborted)this.b.meeting.changed()}
   authorized(t){
     return !t.revoked&&!this.aborter.signal.aborted&&this.ledger.allowed(t.grant)&&
+      (!t.project||!this.b.projects?.archive||this.b.projects.archive.owns())&&
       (!t.policyId||t.policyId===this.b.control?.policy?.id)&&
       (!t.delegate||this.grants.get(key(t.side,t.id))===t.delegate)
   }
